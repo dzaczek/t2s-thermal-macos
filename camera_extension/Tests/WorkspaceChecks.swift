@@ -31,6 +31,27 @@ enum WorkspaceChecks {
             $0.segmentCount == 4 && $0.label(forSegment: 0) == "Inspection"
         }!
         let image = all.compactMap { $0 as? ThermalImageView }.first!
+        let markers = all.compactMap { $0 as? NSSegmentedControl }.first {
+            $0.segmentCount == 3 && $0.label(forSegment: 0) == "Max"
+        }!
+        let toolbar = NSToolbar(identifier: "MarkerChecks")
+        let markerItem = controller.toolbar(toolbar, itemForItemIdentifier: ThermalViewController.ToolbarID.markers,
+                                            willBeInsertedIntoToolbar: true)!
+        let toolbarMarkers = markerItem.view as! NSSegmentedControl
+        for source in [markers, toolbarMarkers] {
+            for mask in 0..<8 {
+                let expected = (0..<3).map { mask & (1 << $0) != 0 }
+                for i in 0..<3 { source.setSelected(expected[i], forSegment: i) }
+                NSApp.sendAction(source.action!, to: source.target, from: source)
+                precondition([controller.showMax, controller.showMin, controller.showCentre] == expected,
+                             "Marker action overwrote Min/Centre before reading the clicked state (mask \(mask))")
+                for control in [markers, toolbarMarkers] {
+                    precondition((0..<3).map { control.isSelected(forSegment: $0) } == expected,
+                                 "Workspace and toolbar markers must stay in sync")
+                }
+            }
+        }
+        print("PASS: all eight independent Max/Min/Centre combinations from workspace and toolbar.")
         let chart = all.compactMap { $0 as? ChartView }.first!
         let table = all.compactMap { $0 as? NSTableView }.first!
         image.onAddSpot?(100, 80)

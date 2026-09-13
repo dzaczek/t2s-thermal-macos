@@ -183,9 +183,12 @@ extension ThermalViewController: NSToolbarDelegate {
 
     @objc func toolbarMarkersChanged(_ sender: NSSegmentedControl) {
         defer { syncToolbar() }
-        showMax = sender.isSelected(forSegment: 0)
-        showMin = sender.isSelected(forSegment: 1)
-        showCentre = sender.isSelected(forSegment: 2)
+        // Each property refreshes the workspace, including the sender. Read
+        // all segments first so setting Max cannot undo a Min/Centre click.
+        let selected = (0..<3).map { sender.isSelected(forSegment: $0) }
+        showMax = selected[0]
+        showMin = selected[1]
+        showCentre = selected[2]
     }
 
     @objc func toolbarPlotChanged(_ sender: NSPopUpButton) {
