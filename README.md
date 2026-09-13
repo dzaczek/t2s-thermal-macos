@@ -2,7 +2,7 @@
 
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/dzaczek)
 
-![The app: toolbar, a line profile with its markers, measurement areas with inline trend plots, and the side panel](docs/app.png)
+![T2S+ Thermal Camera: Inspection workspace with area and line Max/Min markers, object tracking, on-image plots and capture controls](docs/app.png)
 
 The Xinfrared T2S+ is a decent little thermal camera that ships with no Mac
 software at all. This is Mac software for it.
