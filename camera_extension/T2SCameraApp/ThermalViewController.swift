@@ -79,10 +79,14 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         }
     }
 
-    /// How many peaks a line profile marks, and whether it looks for hot or
-    /// cold ones.
-    private var lineExtremeCount = 3
-    private var lineExtremeMode: MeasurementEngine.ExtremeMode = .hottest
+    /// Read together under frameLock by the capture queue.
+    private var areaMarkers = MeasurementMarkers.area
+    private var lineMarkers = MeasurementMarkers.line
+
+    func measurementMarkers(for kind: Measurement.Kind) -> MeasurementMarkers {
+        frameLock.lock(); defer { frameLock.unlock() }
+        return kind == .area ? areaMarkers : lineMarkers
+    }
 
     private var imageView = ThermalImageView()
     private var statusLabel = NSTextField(labelWithString: "")
@@ -260,6 +264,18 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             result.font = .systemFont(ofSize: 11)
             return result
         }
+        func betaButton(_ title: String, _ action: Selector) -> NSStackView {
+            let control = button(title, action)
+            control.toolTip = "\(title) (Beta)"
+            control.setAccessibilityLabel("\(title) (Beta)")
+            let badge = NSTextField(labelWithString: "BETA")
+            badge.font = .boldSystemFont(ofSize: 9)
+            badge.textColor = .systemOrange
+            let group = NativeWorkspace.stack([control, badge], vertical: true)
+            group.alignment = .centerX
+            group.spacing = 1
+            return group
+        }
         func field(_ value: String, _ action: Selector, width: CGFloat = 55) -> NSTextField {
             let result = numberField(value, x: 0, y: 0, w: width, action: action)
             result.translatesAutoresizingMaskIntoConstraints = false
@@ -323,11 +339,12 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             text("MEASURE"),
             hint("Click: point\nDrag: tool"),
             workspaceTools,
-            button("↺ Left", #selector(rotateLeft(_:))),
-            button("↻ Right", #selector(rotateRight(_:))),
-            button("Reset", #selector(resetRotation(_:))),
+            button("↺ IR", #selector(rotateLeft(_:))),
+            button("↻ IR", #selector(rotateRight(_:))),
+            button("Reset IR", #selector(resetRotation(_:))),
             button("NUC", #selector(runNUC(_:))),
-            button("IR + RGB", #selector(showRGBAlignment(_:)))
+            betaButton("IR + RGB", #selector(showRGBAlignment(_:))),
+            betaButton("Plane", #selector(showPlaneAlignment(_:)))
         ]
         workspaceTools.setWidth(30, forSegment: 0)
         workspaceTools.setWidth(30, forSegment: 1)
@@ -353,13 +370,28 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         tableScroll.heightAnchor.constraint(equalToConstant: 175).isActive = true
         trackButton = button("Stick to object", #selector(toggleTrackSelected(_:)))
         trackButton.toolTip = "Track the selected point, area or line as the camera or object moves."
-        linePointsField = field("3", #selector(linePointsChanged(_:)), width: 38)
-        linePointsField.setAccessibilityLabel("Number of line profile markers")
-        lineModeControl = NSSegmentedControl(labels: ["Hot", "Cold", "Avg", "Med"],
+        let areaControls = MeasurementMarkerControls(name: "Area", defaults: areaMarkers)
+        let lineControls = MeasurementMarkerControls(name: "Line", defaults: lineMarkers)
+        areaControls.onChange = { [weak self] options in
+            guard let self = self else { return }
+            self.frameLock.lock(); self.areaMarkers = options; self.frameLock.unlock()
+        }
+        lineControls.onChange = { [weak self] options in
+            guard let self = self else { return }
+            self.frameLock.lock()
+            self.lineMarkers.maxCount = options.maxCount
+            self.lineMarkers.minCount = options.minCount
+            self.frameLock.unlock()
+        }
+        linePointsField = field("3", #selector(linePointsChanged(_:)), width: 34)
+        linePointsField.setAccessibilityLabel("Number of line average or median crossings")
+        linePointsField.toolTip = "Maximum crossing markers, 1–20. Independent of Max and Min."
+        linePointsField.isEnabled = false
+        lineModeControl = NSSegmentedControl(labels: ["Off", "Avg", "Med"],
                                               trackingMode: .selectOne, target: self,
                                               action: #selector(lineModeChanged(_:)))
         lineModeControl.selectedSegment = 0
-        lineModeControl.toolTip = "Hot/cold: peaks. Avg/med: crossings of the average or median."
+        lineModeControl.toolTip = "Optional crossings of the line's average or median."
         emissivityField = field("", #selector(applyEmissivity(_:)), width: 58)
         emissivityField.placeholderString = "global"
         emissivityField.setAccessibilityLabel("Selected object emissivity, empty uses global")
@@ -369,8 +401,10 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             row(button("Remove", #selector(removeMeasurement(_:))),
                 button("Clear all", #selector(clearMeasurements(_:)))),
             row(text("Emissivity ε"), emissivityField, button("Apply", #selector(applyEmissivity(_:)))),
-            row(text("Line markers"), linePointsField),
-            lineModeControl,
+            text("Area markers"), areaControls,
+            text("Line markers"), lineControls,
+            row(text("Crossings"), lineModeControl, linePointsField),
+            hint("Counts apply to each area / line. Fewer distinct features = fewer points."),
             hint("Click = point · drag = area/line · Shift switches the drag tool.")
         ])
         workspaceHardwareRange.addItems(withTitles: ["Normal  −20…120 °C", "High  −20…450 °C"])
@@ -482,9 +516,18 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     }
 
     @objc func showRGBAlignment(_ sender: Any?) {
-        if rgbPanel == nil { rgbPanel = RGBAlignmentPanel(camera: rgbCamera) }
+        if rgbPanel == nil {
+            rgbPanel = RGBAlignmentPanel(camera: rgbCamera,
+                irRotation: { [weak self] in self?.rotation ?? .none },
+                setIRRotation: { [weak self] in self?.setRotation($0) })
+        }
         rgbPanel?.showWindow(sender)
         rgbPanel?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func showPlaneAlignment(_ sender: Any?) {
+        showRGBAlignment(sender)
+        rgbPanel?.showPlaneCalibration(sender)
     }
 
     /// Spells out what the current tool does, so the mode is never a guess.
@@ -530,6 +573,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         capture.stop()
         nucInProgress = false
         rgbCamera.cancelMotion()
+        rgbCamera.clearIRSnapshot()
         recorder.stopLog()
         recorder.stopInterval()
         if recorder.isRecordingVideo { toggleVideo(nil) }
@@ -683,6 +727,9 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                     scale: calibration.scale, bias: calibration.bias) else { continue }
             perEmissivity[e] = lookup(smoothed, in: t)
         }
+        frameLock.lock()
+        let frameAreaMarkers = areaMarkers, frameLineMarkers = lineMarkers
+        frameLock.unlock()
         let results: [(Measurement, MeasurementResult)] = items.compactMap { m in
             let source: [Double]
             if let e = m.emissivity {
@@ -692,8 +739,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                 source = adjusted
             } else { source = temps }
             let result = MeasurementEngine.evaluate(m, temps: source, width: fw, height: fh,
-                                                  lineExtremeCount: lineExtremeCount,
-                                                  lineExtremeMode: lineExtremeMode)
+                                                  markers: m.kind == .area ? frameAreaMarkers : frameLineMarkers)
             guard result.average.isFinite, result.minValue.isFinite, result.maxValue.isFinite
             else { return nil }
             return (m, result)
@@ -773,7 +819,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             note = (note.map { $0 + " · " } ?? "") + "LOG \(recorder.logRowsWritten)"
         }
 
-        let rgb = rgbCamera.pair(at: capture.frameArrivalTime)
+        let rgb = rgbCamera.pair(at: capture.frameArrivalTime, rotation: turn)
         let frame = ThermalRenderer.Frame(
             temperatures: temps,
             normalized: normalized,
@@ -797,7 +843,6 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             lostTracks: lostTracks,
             rgbImage: rgb.image,
             rgbAlignment: rgb.alignment,
-            rotation: rotation,
             fusionNote: rgb.note)
 
         let tBeforeRender = CFAbsoluteTimeGetCurrent()
@@ -822,7 +867,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                               total: CFAbsoluteTimeGetCurrent() - tStart)
 
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isCurrentCapture(generation) else { return }
+            guard let self, self.isCurrentCapture(generation), self.rotation == turn else { return }
             for move in moves {
                 self.measurements.move(name: move.name, dx: move.dx, dy: move.dy,
                                        width: fw, height: fh)
@@ -900,14 +945,18 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     }
 
     private func applyLinePoints(tidy: Bool) {
-        guard let v = Int(linePointsField.stringValue.trimmingCharacters(in: .whitespaces)) else { return }
-        lineExtremeCount = max(1, min(10, v))
-        guard tidy else { return }
-        linePointsField.stringValue = String(lineExtremeCount)
+        let value = Int(linePointsField.stringValue.trimmingCharacters(in: .whitespaces)) ?? 3
+        let count = max(1, min(MeasurementMarkers.limit, value))
+        frameLock.lock()
+        lineMarkers.crossingCount = lineModeControl.selectedSegment == 0 ? 0 : count
+        lineMarkers.crossingMode = lineModeControl.selectedSegment == 2 ? .median : .average
+        frameLock.unlock()
+        if tidy { linePointsField.stringValue = String(count) }
     }
 
     @objc private func lineModeChanged(_ sender: NSSegmentedControl) {
-        lineExtremeMode = MeasurementEngine.ExtremeMode(rawValue: sender.selectedSegment) ?? .hottest
+        linePointsField.isEnabled = sender.selectedSegment != 0
+        applyLinePoints(tidy: true)
     }
 
     @objc private func changeThresholdChanged(_ sender: Any?) {
@@ -976,6 +1025,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     /// the scene.
     private func setRotation(_ new: ImageRotation) {
         guard new != rotation else { return }
+        rgbCamera.invalidateMotion()
         let old = frameSize
         let delta = ImageRotation(rawValue: (new.rawValue - rotation.rawValue + 4) % 4) ?? .none
         measurements.rotate(delta, width: old.width, height: old.height)
@@ -990,7 +1040,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         tracker.stopAll()
         changeDetector.reset()
         table.reloadData()
-        setStatus("Rotation \(rotation.displayName).")
+        setStatus("IR rotation \(rotation.displayName) · RGB orientation unchanged. Check camera alignment.")
     }
 
     /// Sticky tracking for the selected object.

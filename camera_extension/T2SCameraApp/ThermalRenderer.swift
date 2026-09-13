@@ -116,7 +116,6 @@ struct ThermalRenderer {
         var lostTracks: Set<String> = []
         var rgbImage: CGImage?
         var rgbAlignment = RGBAlignment()
-        var rotation: ImageRotation = .none
         var fusionNote = ""
     }
 
@@ -136,9 +135,7 @@ struct ThermalRenderer {
 
         ctx.setFillColor(NSColor.black.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        if let rgb = frame.rgbImage, frame.rgbAlignment.mode != 0 {
-            drawRGB(rgb, alignment: frame.rgbAlignment, rotation: frame.rotation, place: place, in: ctx)
-        }
+        let hasRGB = frame.rgbImage.map { frame.rgbAlignment.mode != 0 && drawRGB($0, alignment: frame.rgbAlignment, place: place, in: ctx) } ?? false
 
         // Thermal image, upscaled.
         let lut = frame.palette.lut
@@ -167,7 +164,7 @@ struct ThermalRenderer {
                                  provider: provider, decode: nil,
                                  shouldInterpolate: true, intent: .defaultIntent) {
             ctx.interpolationQuality = .high
-            if frame.rgbImage != nil && frame.rgbAlignment.mode != 0 {
+            if hasRGB {
                 ctx.setAlpha(frame.rgbAlignment.mode == 1 ? 0 : frame.rgbAlignment.alpha)
             }
             ctx.draw(thermal, in: place.rect)
@@ -213,13 +210,21 @@ struct ThermalRenderer {
         return ctx.makeImage()
     }
 
-    private static func drawRGB(_ image: CGImage, alignment: RGBAlignment, rotation: ImageRotation,
-                                place: Layout, in ctx: CGContext) {
-        guard alignment.isValid else { return }
+    private static func drawRGB(_ image: CGImage, alignment: RGBAlignment,
+                                place: Layout, in ctx: CGContext) -> Bool {
+        guard alignment.isValid else { return false }
+        if let plane = alignment.plane {
+            guard abs(Double(image.width) / Double(image.height) - plane.rgbAspect) < 0.01,
+                  let warped = PlaneImages.warp(image, transform: plane.transform,
+                      width: Int(place.rect.width.rounded()), height: Int(place.rect.height.rounded())) else { return false }
+            ctx.saveGState(); ctx.clip(to: place.rect); ctx.draw(warped, in: place.rect); ctx.restoreGState()
+            return true
+        }
         ctx.saveGState()
         ctx.clip(to: place.rect)
         ctx.translateBy(x: place.rect.midX, y: place.rect.midY)
-        ctx.rotate(by: -CGFloat(rotation.rawValue) * .pi / 2)
+        // RGB mounting orientation is independent of the already-rotated IR
+        // temperature buffer. Translation uses the displayed IR axes.
         ctx.translateBy(x: alignment.x * place.pixel, y: -alignment.y * place.pixel)
         ctx.rotate(by: -alignment.degrees * .pi / 180)
         let scale = min(CGFloat(ThermalCapture.width) / CGFloat(image.width),
@@ -229,6 +234,7 @@ struct ThermalRenderer {
         ctx.draw(image, in: CGRect(x: -CGFloat(image.width) / 2, y: -CGFloat(image.height) / 2,
                                    width: CGFloat(image.width), height: CGFloat(image.height)))
         ctx.restoreGState()
+        return true
     }
 
     /// Dashed outline around anything that just got hotter or colder, so a
@@ -288,8 +294,7 @@ struct ThermalRenderer {
             ctx.restoreGState()
 
             if m.kind == .area {
-                dot(ctx, at: place.point(index: r.maxIndex), color: .systemRed)
-                dot(ctx, at: place.point(index: r.minIndex), color: .systemBlue)
+                drawMeasurementMarkers(ctx, r: r, place: place)
             }
 
             let label = m.kind == .spot
@@ -335,12 +340,7 @@ struct ThermalRenderer {
             ctx.fillEllipse(in: CGRect(x: p.x - u(3), y: p.y - u(3), width: u(6), height: u(6)))
         }
 
-        for (rank, e) in r.extrema.enumerated() {
-            let p = place.point(index: e.index)
-            dot(ctx, at: p, color: rank == 0 ? .systemRed : .systemOrange)
-            draw(text: String(format: "%.1f", e.value), in: ctx,
-                 at: CGPoint(x: p.x + u(6), y: p.y - u(6)), size: u(11), color: .white)
-        }
+        drawMeasurementMarkers(ctx, r: r, place: place)
 
         let label = String(format: "%@ min %.1f  avg %.1f  med %.1f  max %.1fC",
                            m.name, r.minValue, r.average, r.median, r.maxValue)
@@ -349,6 +349,40 @@ struct ThermalRenderer {
         if ly > place.rect.maxY - u(16) { ly = Swift.min(a.y, b.y) - u(16) }
         draw(text: label, in: ctx, at: CGPoint(x: Swift.min(a.x, b.x), y: ly),
              size: u(12), color: track ?? .white)
+    }
+
+    /// Shared overlay for live view, photos, recordings and virtual output.
+    private static func drawMeasurementMarkers(_ ctx: CGContext, r: MeasurementResult, place: Layout) {
+        var labels: [CGRect] = []
+        for (marks, prefix, color, below) in [
+            (r.maxima, "Max", NSColor.systemRed, false),
+            (r.minima, "Min", NSColor.systemBlue, true),
+            (r.extrema, "≈", NSColor.systemYellow, false)
+        ] {
+            for (rank, e) in marks.enumerated() {
+                let p = place.centre(x: e.index % place.imgW, y: e.index / place.imgW)
+                dot(ctx, at: p, color: color)
+                let label = String(format: "%@%d %.1f", prefix, rank + 1, e.value)
+                let fontSize = u(10)
+                let size = (label as NSString).size(withAttributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)])
+                var positions: [CGRect] = []
+                let verticalOffsets: [CGFloat] = below ? [-17, 5, -35, 23, -53, 41] : [5, -17, 23, -35, 41, -53]
+                for dy in verticalOffsets {
+                    for dx in [u(6), -size.width - u(10)] {
+                        let x = max(place.rect.minX, min(p.x + dx, place.rect.maxX - size.width - u(4)))
+                        let y = max(place.rect.minY, min(p.y + u(dy), place.rect.maxY - size.height - u(2)))
+                        positions.append(CGRect(x: x, y: y, width: size.width + u(4), height: size.height + u(2)))
+                    }
+                }
+                let box = positions.first { candidate in !labels.contains { $0.intersects(candidate) } } ?? positions[0]
+                labels.append(box)
+                ctx.setFillColor(NSColor.black.withAlphaComponent(0.65).cgColor)
+                ctx.fill(box)
+                draw(text: label, in: ctx, at: CGPoint(x: box.minX + u(2), y: box.minY + u(1)),
+                     size: fontSize, color: .white)
+            }
+        }
     }
 
     /// Green while an object is following what it was placed on, amber once it

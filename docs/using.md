@@ -49,11 +49,53 @@ This stops the USB video stream; it does not cut USB power to the camera.
 RGB has its own Start/Stop buttons in the alignment window. Combined rendering
 requires live IR frames even if RGB capture remains on.
 
-## Aligning an ordinary camera with thermal video (1.5 beta)
+## Aligning an ordinary camera with thermal video (Beta)
 
 Press **IR + RGB** on the left, or **Camera → Align RGB Camera… (Beta)**.
 Select an ordinary camera and press **Start RGB**. The thermal camera and this
 app's own virtual camera are excluded from the ordinary-camera list.
+
+In **Mounting orientation**, set IR to **0° / 90° / 180° / 270°** and turn RGB
+independently with **↺ 90° / Reset angle / ↻ 90°**. **RGB angle °** provides fine
+adjustment. IR rotation turns the thermal data and measurement objects; RGB
+rotation changes only the ordinary-camera image. The left-hand rotation tools
+also turn IR only. The RGB reset button preserves translation, scale and IR
+orientation. X/Y offsets follow the displayed IR axes.
+
+Set both orientations before aligning. Changing either orientation cancels a
+pending motion match; run the match again or adjust manually afterward. In
+1.5.2 RGB no longer follows IR rotation, so recheck older alignments made with
+rotated IR. Saved RGB settings include its angle; IR orientation remains a
+session setting and starts at 0° when the app launches.
+
+For different focal lengths or small mounting errors, adjust **RGB scale %**
+between **10% and 1000%**: below 100% shrinks RGB, above 100% enlarges it.
+**Fine correction · RGB only** offers angle steps of **0.05°**, scale steps of
+**0.1 percentage point**, and X/Y steps of **0.25 IR pixel**. Exact decimal values
+can also be typed into the fields. Fine values are preserved when changing
+opacity or saving. The thermal temperature matrix and measurement coordinates
+are not resampled by these RGB adjustments.
+
+RGB is cropped to the displayed IR frame **after** scale, rotation and X/Y are
+applied. The cameras' optical centres need not coincide: automatic calibration
+estimates their relative translation at the working distance. The **← / ↑ / ↓ /
+→ 1 px** buttons move RGB along the displayed IR axes for constant edge offsets;
+the quarter-pixel buttons remain available for finer corrections.
+
+**Keep IR view centre fixed when scaling RGB** is enabled when the panel opens.
+It compensates X/Y as zoom changes so the RGB feature under the centre of the IR
+view stays there, even when the physical cameras are offset. It does not reset
+or assume equal optical centres. This applies to scale buttons and typed scale
+values; disable it to scale about the translated RGB image centre. It affects
+manual adjustment, not the automatic fit. A small residual fit error does not
+exclude a systematic difference between the two palm-centre detectors: use
+Blend and correct a constant visible offset with X/Y. A depth-dependent offset
+is parallax and cannot be removed at every distance with a single 2-D transform.
+
+Use a warm target with a clear edge and **Blend** at roughly 50% opacity. Match
+scale first, then fine rotation and position, at the intended working distance.
+This adjusts relative field of view and in-plane mounting angle; it does not
+calibrate lens distortion or correct perspective and parallax across all depths.
 
 Choose **RGB + temperature markers** for an ordinary-camera background with
 thermal measurements, or **Blend IR + RGB** to inspect alignment of both images.
@@ -61,22 +103,120 @@ Composition happens before the renderer adds points, areas, line readouts and
 on-image plots, so those overlays also reach PNG, time-lapse, MOV and the virtual
 camera. Temperatures and CSV matrices still come exclusively from the IR sensor.
 
+### Plane calibration (1.6, Beta)
+
+For electronics on a fixed stand, choose **Plane** in the main tool strip or
+**IR + RGB → Calibrate plane… (Beta)**. Both functions carry a **BETA** badge
+in the main tool strip. Both cameras should face the same flat board.
+Set their mounting orientations and focus first. Use features at the height of
+the board, rather than a hand held above it.
+
+1. Start IR and RGB, then **Freeze pair**. The editor keeps this pair still while
+   you place points; the main live stream continues.
+2. Click corresponding physical corners in the two images. Number 1 in RGB must
+   identify the same corner as number 1 in IR. Use **4–30 pairs**, spread across
+   the board. Drag a point to adjust it, right-click to remove its pair, or use
+   **Undo last pair / Clear points**.
+3. For automatic suggestions, select **Select board area** and drag a rectangle
+   around the board in each image, then **Suggest board corners**. This detects
+   a clear rectangular outline in each selected area, including opposite contrast
+   polarities. It does not recognize arbitrary components or prove that both
+   rectangles represent the same board. Check the proposed numbering and correct
+   it manually. When a thermal outline is absent or several outlines are plausible,
+   use manual points or a flat target visible in both cameras.
+4. Press **Preview plane**. A homography corrects RGB perspective, rotation,
+   scale and position together. The frozen preview blends the images, with RGB
+   contours in pink and IR contours in cyan when the contour checkbox is enabled.
+   The same transform is previewed in the main live Blend view.
+5. Inspect agreement throughout the board. Four pairs define an exact transform;
+   a near-zero residual with only four pairs is not independent validation. Extra
+   points expose inconsistent correspondences. Singular configurations, excessive
+   errors and transforms with a pole through the image are rejected.
+6. Name the setup and **Save plane profile**. The most recent alignment is saved
+   for that RGB camera. Closing the editor or **Cancel preview** restores an
+   unaccepted preview, unless alignment was deliberately changed elsewhere.
+
+The existing scalar RGB controls are disabled while a plane profile is active;
+**Use hand / scale alignment** returns to the previous scale/rotation controls.
+Opacity, display mode and capture functions stay available. Changing the displayed
+IR quarter-turn transforms the plane mapping with it. A changed RGB aspect ratio
+falls back to thermal view and asks for recalibration. Saved settings from earlier
+versions remain readable; RGB still starts disabled after launching the app.
+
+The projective warp affects RGB only and is used in live view, photos, time-lapse,
+video and virtual-camera output before drawing measurement overlays. IR data and
+CSV temperatures are unchanged. Recalibrate after moving the cameras, changing
+focus or changing surface height. A single plane does not correct lens distortion
+or align tall components at every depth.
+
+### Hand-assisted alignment
+
 For motion-assisted alignment:
 
-1. Fix both cameras in place, facing the same scene. Keep the background still.
-2. Press **Match by hand movement · 10 seconds**.
-3. Move one hand left/right **and** up/down at the intended working distance,
-   remaining visible in both cameras. Avoid filling most of the frame.
-4. If a candidate is found, use **Preview match** to inspect the live blend.
-5. **Accept match** applies and saves it for that RGB camera. **Cancel** restores
-   the alignment used before preview. An unsuccessful attempt changes nothing.
+1. Fix both cameras in place, facing the same scene, and set their independent
+   orientations. Keep the background still.
+2. Press **Auto-align with hand · 18 seconds**. For the first **2 seconds** keep
+   the hand out of both views so the app can capture the empty background.
+3. Show the whole hand at several positions left/right **and** above/below the
+   centre. Pause for **one second** at each position to reduce the effect of
+   camera latency. Keep the hand's pose and working distance steady and avoid
+   clipping the palm at either camera's edge; the forearm may extend outside.
+   The status shows IR/RGB detection and the number of paired observations.
+   RGB recognises the wrist and four finger bases with the local Apple Vision
+   hand-pose model at camera resolution. It uses the midpoint between wrist and
+   finger bases as the palm centre; it no longer uses the thickest RGB foreground
+   region, which can be a sleeve or background. Low-confidence landmarks and
+   multiple hands are rejected. IR uses the palm core of the current warm
+   silhouette, with positive change from the reference to exclude stationary
+   warm objects. Cooling where a hand used to be no longer creates a second
+   detected hand. Overlap with a hand accidentally captured in the reference
+   does not cut holes in the current silhouette. Use a cooler, plain background;
+   a hand held completely still in the reference must move before it can be
+   distinguished from a static warm object.
+   The cyan points should follow the same palm region in both views; keep the
+   hand front-on and steady in shape. The different detectors can still disagree,
+   so check the resulting overlay before saving. Vision runs on a separate queue
+   without blocking thermal capture and does not send images to a server.
+   Separate detector previews show the palm in green (accepted) or foreground in
+   red (rejected), with a cyan palm centre. Each camera shows its rejection reason.
+   Both previews now use the selected camera orientations, including RGB
+   mirroring, and display the applied angles. Portrait views keep their aspect
+   ratio. They show each camera's full frame; scale and position are inspected
+   in the main Blend view. Calibration locks the IR orientation at Start and
+   ignores delayed frames from an older orientation. The automatic fit solves
+   the total RGB angle, including mounting rotation, rather than adding that
+   angle a second time.
+   Missing IR frames and unmatched RGB timing are reported separately from
+   object-detection failures.
+4. After collection, the app computes scale, angle and X/Y in the background.
+   A reliable result is **applied automatically** in Blend mode at 50% opacity.
+   An unsuccessful attempt preserves the previous alignment and explains what
+   was missing. No manual preview click is needed.
+   Motion coverage is assessed independently of mounting rotation, including
+   smaller RGB motion with a wider lens. The fit still requires two-dimensional
+   motion, consistent pairs, at most 5 IR pixels RMS error, and agreement on
+   held-out pairs. Failures distinguish insufficient motion, inconsistent
+   detections, excessive fitting error, failed validation and out-of-range
+   transforms. **Copy calibration diagnostics** copies the last completed
+   attempt's result, point coordinates and relative frame arrival times, without
+   images. This report can help investigate real-camera failures; timing remains
+   based on frame arrival, not synchronised exposure.
+5. Finish with fine **+/−** adjustments if needed and **Save for this camera**.
+   **Keep auto match** saves an unmodified automatic result. **Cancel** restores
+   the alignment from before the automatic match, including after fine tweaks.
 
-The beta follows corresponding motion in thermal changes and RGB brightness
-changes; it is not a semantic hand/shape recogniser. A robust similarity fit
+The IR detector isolates the dominant current warm silhouette and uses positive
+change from the reference to exclude stationary objects, compensating for uniform
+temperature drift. It finds a thick palm core instead of tracking the whole
+forearm or rejecting a hand because its arm leaves the frame. It rejects
+whole-scene changes, ambiguous large objects and palm centres too close to the
+frame edge. A hand briefly held still after moving remains detected. IR uses
+thermal segmentation; RGB uses anatomical hand landmarks. Use one hand with a
+quiet background. A robust similarity fit
 estimates translation, uniform scale, rotation and optional horizontal mirroring.
 It requires motion in two directions and checks held-out observations. The
 reported residual is a fit error in IR pixels, not a guarantee of physical
-registration accuracy. Inspect the preview before accepting it.
+registration accuracy. Inspect the automatic overlay before saving it.
 
 Manual X/Y, scale, rotation, mirroring and opacity remain available. Save them
 with **Save for this camera**. Changing camera mounting, focus or working distance
@@ -99,18 +239,23 @@ image spells out what the current setting does.
 
 - A **spot** (`Sp1`, `Sp2`, ...) reports the average of its 3x3 neighbourhood,
   not one pixel. Single-pixel readout on this sensor jitters by around a degree.
-- An **area** (`Ar1`, `Ar2`, ...) reports min / average / max, and marks where
-  inside it the hottest and coldest pixels actually are -- an average alone
-  hides a hot spot in the corner, which is usually what you are looking for.
-- A **line** (`Li1`, `Li2`, ...) is a profile: it reports min / average /
-  **median** / max along its length and marks **N points** on it. Set how many
-  and what they point at in the side panel:
-  - **hot** / **cold** — the N most prominent peaks or troughs
-  - **avg** / **med** — where the profile *crosses* its own average or median
+- An **area** (`Ar1`, `Ar2`, ...) reports min / average / max.
+- A **line** (`Li1`, `Li2`, ...) reports min / average / **median** / max.
+- **Area markers** and **Line markers** in the Measurements panel independently
+  control the markers for each kind of object. Enable **Max** and/or **Min** and
+  enter a count, or use the steppers, from **1 to 20** for each. For example,
+  show **3 Max + 2 Min**, or disable Min and show **6 Max**. Counts apply to every
+  object of that kind. Disabling a family remembers its count and leaves the
+  measurement statistics, CSV log and plots intact. These settings are separate
+  from the frame-wide Max / Min / Centre buttons.
+- Max markers are red, Min markers blue, with rank and temperature labels.
+  Both use distinct local features; broad equal-temperature plateaus count once.
+  Fewer available features means fewer markers than requested.
+- **Crossings** optionally adds yellow markers where a line crosses its own
+  average (**Avg**) or median (**Med**), with a separate count; **Off** hides them.
+  These can be used together with Max and Min. All marker families appear in
+  the shared rendered image, including photos, videos and virtual camera output.
 
-  The median is worth having next to the average: one hot pixel drags the mean
-  but not the median, so a large gap between them says the profile is
-  dominated by something small.
 - Selecting a row and setting **Emissivity** overrides it for that object only,
   for a scene with two materials in one frame (bare metal reads far too cold
   next to painted steel). Blank means "use the camera-wide value". The override
@@ -161,19 +306,20 @@ re-seed themselves on the next frame).
 Rotation is not remembered between launches — the mounting changes with the
 job, and a rotation carried over from last time is more surprising than useful.
 
-### Why crossings for avg/median, and peaks for hot/cold
+### Why crossings for avg/median, and local features for Max/Min
 
 Taking the N highest readings along a line is useless: they all land on the
-same hot spot, one pixel apart. So **hot/cold** looks for *local* extrema, and
+same hot spot, one pixel apart. So **Max/Min** looks for *local* extrema, and
 **avg/med** marks where the profile crosses that value -- for those two,
 "nearest the average" would again pile every marker onto one stretch, whereas
 crossings are distinct places.
 
-Three details that only showed up in testing:
+Feature selection:
 
-- A peak must be **strictly** better than at least one neighbour. Comparing
-  with `>=` on both sides made every pixel of a flat wall a peak, so asking
-  for 9 markers on a uniform surface returned 9 identical readings.
+- Equal-temperature plateaus are grouped before comparing their neighbours.
+  Areas use all eight neighbours inside the selected area; lines use neighbouring
+  samples along the profile. A completely flat object produces one marker per
+  enabled family. Features are ranked by temperature and kept spatially apart.
 - A crossing needs a **strict sign change**. Counting a sample that merely sits
   on the target turned a flat wall -- exactly where the median tends to land --
   into a crossing at every pixel.

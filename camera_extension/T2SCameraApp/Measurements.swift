@@ -106,8 +106,10 @@ struct MeasurementResult {
     /// the hot and cold points actually are.
     var minIndex: Int
     var maxIndex: Int
-    /// Line only: the N most prominent peaks (or troughs) along it, hottest or
-    /// coldest first. Frame-wide pixel indices, with their temperature.
+    /// Independently ranked local hot and cold features, for both areas and lines.
+    var maxima: [(index: Int, value: Double)] = []
+    var minima: [(index: Int, value: Double)] = []
+    /// Optional average/median crossings on a line.
     var extrema: [(index: Int, value: Double)] = []
     /// Line only. Robust against a single hot pixel in a way the mean is not.
     var median: Double = 0
@@ -118,17 +120,29 @@ struct MeasurementResult {
                                           minIndex: 0, maxIndex: 0)
 }
 
+/// Zero disables a family. Counts are maxima: a uniform region is one feature.
+struct MeasurementMarkers: Equatable {
+    static let limit = 20
+    var maxCount: Int = 3
+    var minCount: Int = 0
+    var crossingCount: Int = 0
+    var crossingMode: MeasurementEngine.ExtremeMode = .average
+    static let area = MeasurementMarkers(maxCount: 1, minCount: 1)
+    static let line = MeasurementMarkers()
+}
+
 enum MeasurementEngine {
 
     /// What the markers on a line point at.
     enum ExtremeMode: Int { case hottest, coldest, average, median }
 
     static func evaluate(_ m: Measurement, temps: [Double], width: Int, height: Int,
-                         lineExtremeCount: Int = 3,
-                         lineExtremeMode: ExtremeMode = .hottest) -> MeasurementResult {
+                         markers: MeasurementMarkers? = nil) -> MeasurementResult {
+        guard width > 0, height > 0, temps.count >= width * height else { return .invalid }
+        let options = markers ?? (m.kind == .area ? .area : .line)
         if m.kind == .line {
             return evaluateLine(m, temps: temps, width: width, height: height,
-                                count: lineExtremeCount, mode: lineExtremeMode)
+                                markers: options)
         }
         let b = m.bounds(width: width, height: height)
         guard b.x1 >= b.x0, b.y1 >= b.y0 else { return .zero }
@@ -152,14 +166,20 @@ enum MeasurementEngine {
             }
         }
         guard count > 0 else { return .zero }
-        return MeasurementResult(minValue: lo, maxValue: hi,
-                                 average: sum / Double(count),
-                                 minIndex: loIdx, maxIndex: hiIdx)
+        var result = MeasurementResult(minValue: lo, maxValue: hi,
+                                       average: sum / Double(count),
+                                       minIndex: loIdx, maxIndex: hiIdx)
+        if m.kind == .area && (options.maxCount > 0 || options.minCount > 0) {
+            let features = areaPeaks(temps, width: width, bounds: b, markers: options)
+            result.maxima = features.maxima
+            result.minima = features.minima
+        }
+        return result
     }
 
     private static func evaluateLine(_ m: Measurement, temps: [Double],
                                      width: Int, height: Int,
-                                     count: Int, mode: ExtremeMode) -> MeasurementResult {
+                                     markers: MeasurementMarkers) -> MeasurementResult {
         let pixels = m.linePixels(width: width, height: height)
         guard !pixels.isEmpty else { return .zero }
 
@@ -180,21 +200,75 @@ enum MeasurementEngine {
             ? sorted[sorted.count / 2]
             : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
 
-        let marks: [(index: Int, value: Double)]
-        switch mode {
-        case .hottest, .coldest:
-            marks = peaks(values, pixels: pixels, count: count, mode: mode)
-        case .average:
-            marks = crossings(values, pixels: pixels, target: mean, count: count)
-        case .median:
-            marks = crossings(values, pixels: pixels, target: median, count: count)
-        }
-
-        return MeasurementResult(minValue: lo, maxValue: hi,
-                                 average: mean,
+        let marks = markers.crossingCount > 0
+            ? crossings(values, pixels: pixels,
+                        target: markers.crossingMode == .median ? median : mean,
+                        count: min(MeasurementMarkers.limit, markers.crossingCount)) : []
+        return MeasurementResult(minValue: lo, maxValue: hi, average: mean,
                                  minIndex: loIdx, maxIndex: hiIdx,
-                                 extrema: marks,
-                                 median: median)
+                                 maxima: peaks(values, pixels: pixels, count: markers.maxCount, mode: .hottest),
+                                 minima: peaks(values, pixels: pixels, count: markers.minCount, mode: .coldest),
+                                 extrema: marks, median: median)
+    }
+
+    /// Flood equal-valued plateaus before testing all eight neighbouring pixels.
+    /// One flat component is one feature, even when it is wide or irregular.
+    private static func areaPeaks(_ values: [Double], width: Int,
+                                  bounds b: (x0: Int, y0: Int, x1: Int, y1: Int),
+                                  markers: MeasurementMarkers)
+        -> (maxima: [(index: Int, value: Double)], minima: [(index: Int, value: Double)]) {
+        var visited = [Bool](repeating: false, count: values.count)
+        var hot: [Int] = [], cold: [Int] = []
+        for y in b.y0...b.y1 {
+            for x in b.x0...b.x1 {
+                let seed = y * width + x
+                guard !visited[seed] else { continue }
+                var queue = [seed], head = 0, sumX = 0, sumY = 0
+                var higher = false, lower = false
+                visited[seed] = true
+                while head < queue.count {
+                    let i = queue[head], px = i % width, py = i / width
+                    head += 1; sumX += px; sumY += py
+                    for ny in max(b.y0, py - 1)...min(b.y1, py + 1) {
+                        for nx in max(b.x0, px - 1)...min(b.x1, px + 1) {
+                            let j = ny * width + nx
+                            if values[j] > values[seed] { higher = true }
+                            else if values[j] < values[seed] { lower = true }
+                            else if !visited[j] { visited[j] = true; queue.append(j) }
+                        }
+                    }
+                }
+                guard !higher || !lower else { continue }
+                let cx = Double(sumX) / Double(queue.count), cy = Double(sumY) / Double(queue.count)
+                func distance(_ i: Int) -> Double {
+                    let dx = Double(i % width) - cx, dy = Double(i / width) - cy
+                    return dx * dx + dy * dy
+                }
+                let centre = queue.min { distance($0) < distance($1) }!
+                if !higher { hot.append(centre) }
+                if !lower { cold.append(centre) }
+            }
+        }
+        let separation = max(3, max(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1) / 40)
+        func select(_ candidates: [Int], count: Int, hottest: Bool) -> [(index: Int, value: Double)] {
+            guard count > 0 else { return [] }
+            let sorted = candidates.sorted {
+                if values[$0] == values[$1] { return $0 < $1 }
+                return hottest ? values[$0] > values[$1] : values[$0] < values[$1]
+            }
+            var kept: [Int] = []
+            for i in sorted {
+                guard !kept.contains(where: {
+                    let dx = i % width - $0 % width, dy = i / width - $0 / width
+                    return dx * dx + dy * dy < separation * separation
+                }) else { continue }
+                kept.append(i)
+                if kept.count >= min(MeasurementMarkers.limit, count) { break }
+            }
+            return kept.map { (index: $0, value: values[$0]) }
+        }
+        return (select(hot, count: markers.maxCount, hottest: true),
+                select(cold, count: markers.minCount, hottest: false))
     }
 
     /// Where the profile crosses a value, which is what "mark the average"
@@ -236,37 +310,26 @@ enum MeasurementEngine {
     /// which is what "the three hottest points on this line" means.
     private static func peaks(_ values: [Double], pixels: [Int],
                               count: Int, mode: ExtremeMode) -> [(index: Int, value: Double)] {
-        guard count > 0, values.count > 1 else { return [] }
+        guard count > 0, !values.isEmpty else { return [] }
         let beats: (Double, Double) -> Bool = mode == .hottest ? (>) : (<)
-        let ties: (Double, Double) -> Bool = mode == .hottest ? (>=) : (<=)
-
-        // Position along the profile, not the frame-wide pixel index: for any
-        // line that is not horizontal, consecutive samples differ by roughly a
-        // row width, so a separation test on the index never fires and the
-        // markers pile up on one feature.
         var found: [(step: Int, index: Int, value: Double)] = []
-        for i in values.indices {
-            let left = i > 0 ? values[i - 1] : values[i]
-            let right = i < values.count - 1 ? values[i + 1] : values[i]
-            // Strictly better than at least one neighbour, so a flat stretch
-            // does not report every one of its pixels as a peak -- which it
-            // did, turning "mark the 9 hottest points" on a uniform wall into
-            // nine markers sitting on identical readings.
-            let isPeak = (beats(values[i], left) && ties(values[i], right))
-                || (ties(values[i], left) && beats(values[i], right))
-            if isPeak { found.append((i, pixels[i], values[i])) }
+        var start = 0
+        while start < values.count {
+            var end = start
+            while end + 1 < values.count && values[end + 1] == values[start] { end += 1 }
+            let leftOK = start == 0 || beats(values[start], values[start - 1])
+            let rightOK = end == values.count - 1 || beats(values[end], values[end + 1])
+            if leftOK && rightOK {
+                let centre = (start + end) / 2
+                found.append((centre, pixels[centre], values[centre]))
+            }
+            start = end + 1
         }
-        // A monotonic profile has no interior extremum; its end is the answer.
-        if found.isEmpty {
-            let i = mode == .hottest
-                ? (values.firstIndex(of: values.max()!) ?? 0)
-                : (values.firstIndex(of: values.min()!) ?? 0)
-            found = [(i, pixels[i], values[i])]
+        found.sort {
+            if $0.value == $1.value { return $0.step < $1.step }
+            return beats($0.value, $1.value)
         }
-        found.sort { mode == .hottest ? $0.value > $1.value : $0.value < $1.value }
-
-        // Collapse a plateau: neighbouring samples of one feature all qualify.
-        return separate(found, sampleCount: values.count, count: count)
+        return separate(found, sampleCount: values.count, count: min(MeasurementMarkers.limit, count))
     }
 
     /// Keeps markers visually apart: one feature spans several samples, and two

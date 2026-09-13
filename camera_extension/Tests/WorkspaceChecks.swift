@@ -11,6 +11,8 @@ enum WorkspaceChecks {
     static func main() throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        MeasurementChecks.run()
+        try PlaneChecks.run()
         let controller = ThermalViewController(startsCapture: false)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1380, height: 900),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -19,6 +21,7 @@ enum WorkspaceChecks {
         window.setContentSize(NSSize(width: 1380, height: 900))
         window.orderBack(nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        MeasurementChecks.checkControls(controller)
         let root = controller.view
         let all = descendants(root)
         let workspace = all.compactMap { $0 as? NativeWorkspace }.first!

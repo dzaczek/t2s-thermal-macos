@@ -26,13 +26,14 @@ anything first. Also a reliable way to derail a standup.
 * Native Inspection, Electronics, Analysis and Presentation workspaces, with
   direct access to measurement and capture controls
 * An IR ON/OFF button available in every workspace
-* Beta RGB/thermal composition with manual alignment and a motion-assisted
-  alignment workflow; see the [alignment guide](docs/using.md#aligning-an-ordinary-camera-with-thermal-video-15-beta)
+* Beta RGB/thermal composition with independent camera rotation, fine scale
+  and position controls, hand-assisted alignment, and Plane calibration for
+  electronics on a fixed surface; see the [alignment guide](docs/using.md#aligning-an-ordinary-camera-with-thermal-video-beta)
 * Six palettes, with the temperature scale locked to a range you set or
   stretched to whatever is in frame
-* Spots, boxes and lines. A box gives you min, average and max, and marks which
-  pixel the max actually came from. A line gives you a profile, and marks the
-  peaks along it (or the troughs, or where it crosses its own average)
+* Spots, boxes and lines, with independent Max and Min markers for areas and
+  lines: choose 1–20 of each, such as 3 Max + 2 Min or 6 Max only. Line profiles
+  also offer optional average or median crossing markers
 * Per-object emissivity, set per box, because bare metal sitting next to
   painted steel reads far too cold on a single global setting
 * Rotation in 90° steps, for when the camera is clamped sideways or hanging

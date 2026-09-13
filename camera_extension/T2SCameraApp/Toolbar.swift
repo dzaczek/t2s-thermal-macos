@@ -69,11 +69,11 @@ extension ThermalViewController: NSToolbarDelegate {
             let seg = NSSegmentedControl(labels: ["\u{21BA}", "Reset", "\u{21BB}"],
                                          trackingMode: .momentary,
                                          target: self, action: #selector(toolbarRotateClicked(_:)))
-            seg.setToolTip("Turn 90\u{00B0} anticlockwise", forSegment: 0)
-            seg.setToolTip("Back to the camera's own orientation", forSegment: 1)
-            seg.setToolTip("Turn 90\u{00B0} clockwise", forSegment: 2)
+            seg.setToolTip("Turn IR 90\u{00B0} anticlockwise; RGB is unchanged", forSegment: 0)
+            seg.setToolTip("Reset IR orientation; RGB is unchanged", forSegment: 1)
+            seg.setToolTip("Turn IR 90\u{00B0} clockwise; RGB is unchanged", forSegment: 2)
             item.view = seg
-            item.label = "Rotate"
+            item.label = "Rotate IR"
 
         case ToolbarID.track:
             let button = NSButton(title: "Track", target: self,
