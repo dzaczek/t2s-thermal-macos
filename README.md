@@ -1,149 +1,175 @@
-# T2S+ Thermal Camera for macOS
+<div align="center">
 
+<img src="docs/images/icon.png" width="112" alt="T2S+ Thermal Camera app icon">
+
+# T2S+ Thermal Camera
+
+**See, measure and record heat on your Mac.**<br>
+A native macOS app for the Xinfrared / Xtherm T2S+ V2 thermal camera.
+
+[![Latest release](https://img.shields.io/github/v/release/dzaczek/t2s-thermal-macos?style=flat&color=E8590C)](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
+![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-111111?style=flat&logo=apple)
+![Intel and Apple Silicon](https://img.shields.io/badge/Mac-Intel%20%7C%20Apple%20Silicon-555555?style=flat)
+[![GPLv3 licence](https://img.shields.io/badge/licence-GPLv3-3B82F6?style=flat)](LICENSE)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/dzaczek)
 
-![T2S+ Thermal Camera: Inspection workspace with area and line Max/Min markers, object tracking, on-image plots and capture controls](docs/app.png)
-
-A native macOS viewer, recorder and optional virtual camera for the
-**Xinfrared / Xtherm T2S+ V2**. Measure a spot, compare components, plot a
-temperature profile across a wall or export a matrix of readings.
-
-[Download the latest DMG](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
-· [Documentation](docs/README.md) · [Po polsku](docs/start-pl.md)
+[**Download**](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
+· [Documentation](docs/README.md)
+· [Po polsku](docs/start-pl.md)
 · [Release notes](CHANGELOG.md)
 
-**Upgrading to 1.6.2?** Repeat your normal-range calibration after warm-up.
-The new model follows sensor temperature and ignores older normal-range
-offsets and two-point fits. The high range has its own calibration.
-See the [upgrade checklist](docs/README.md#upgrading-from-161).
+<img src="docs/app.png" alt="Inspection workspace showing a warm laptop keyboard with spot and area measurements and on-image temperature plots">
 
-## Thermal video calls
+</div>
 
-Activate the optional virtual camera so **T2S+ Thermal Camera** shows up in the
-camera list in Teams, Zoom, Meet and FaceTime. Pick it and the people on the
-call see heat instead of your face. Your measurement boxes, readouts and trend
-plots go out with the picture.
+> [!IMPORTANT]
+> **Upgrading to 1.6.2?** Repeat your normal-range calibration after warm-up.
+> Older normal-range offsets and two-point fits are ignored.
+> See the [upgrade checklist](docs/README.md#upgrading-from-161).
 
-Handy for showing a client the hot connector you just found, without exporting
-anything first. Also a reliable way to derail a standup.
+## Features
 
-## What you get
+### Measure anything in the frame
 
-* Native Inspection, Electronics, Analysis, Presentation and Building workspaces, with
-  direct access to measurement and capture controls
-* An IR ON/OFF button available in every workspace
-* Beta RGB/thermal composition with independent camera rotation, fine scale
-  and position controls, hand-assisted alignment, and Plane calibration for
-  electronics on a fixed surface. See the [alignment guide](docs/using.md#aligning-an-ordinary-camera-with-thermal-video-beta)
-* Six palettes, with the temperature scale locked to a range you set or
-  stretched to whatever is in frame
-* Spots, boxes and lines, with independent Max and Min markers for areas and
-  lines. Choose 1–20 of each, such as 3 Max + 2 Min or 6 Max only. Line profiles
-  also offer optional average or median crossing markers
-* Standard and experimental Empirical temperature engines with shutter
-  checks and sensor drift warnings
-* Optional on-device 2× upscaling with SPAN, RLFN and SwinIR-light.
-  Measurement resolution stays at 256×192
-* Building inspection tools, RGB contours and ΔT alarms against another
-  object or a saved baseline
-* Per-object emissivity with Standard, set per box, because bare metal sitting next to
-  painted steel reads far too cold on a single global setting
-* Rotation in 90° steps, for when the camera is clamped sideways or hanging
-  upside down. Your measurements turn with the picture and stay on whatever
-  they were measuring
-* Sticky objects. Put a box on a hand, a face or a switch, tick **Track**, and
-  it follows that thing around the frame instead of staying nailed to a fixed
-  set of pixels. It says so when it loses what it was following
-* Threshold alarms that flood everything hotter or colder than a value in flat
-  colour
-* Highlighting for anything that has warmed up or cooled down since you started
-  watching, which is what you want when you are hunting for a fault
-* Live temperature-vs-time plots, docked above or below the image, or drawn as
-  sparklines next to each measurement
-* PNG stills with optional temperature matrices in CSV,
-  H.264 video, time-lapse, and a running CSV log of your measurements
+<img src="docs/images/inspector.png" width="280" align="right" alt="Measurement inspector with minimum, average and maximum values for each object">
 
-## Get it
+- **Spots, areas and lines** with live min, average and max
+- **1–20 Max and Min markers** per area or line
+- **Object tracking** that follows a hand, a face or a switch, and tells you
+  when it loses it
+- **Emissivity per object**, for bare metal next to painted steel
+- **ΔT alarms** against another object or a saved baseline
+- **Hot and cold thresholds**, plus highlighting for anything that has just
+  warmed up or cooled down
+- **Temperature plots** beside the image or right on top of it
 
-[**Download the latest release**](https://github.com/dzaczek/t2s-thermal-macos/releases/latest),
-open the disk image, drag T2SCamera into Applications and eject the disk
-image. Release builds are Developer ID signed and notarised. Allow camera
-access when prompted. The viewer works without activating the extension.
+[Measurement guide →](docs/using.md#measurement-tools)
 
-It has to live in `/Applications`. macOS refuses to load a system extension
-from anywhere else, and the virtual camera is a system extension.
+<br clear="right">
 
-For the virtual camera, open **Install / Manage Camera Extension…** from the
-app menu, click Activate, then approve it under **System Settings ▸ General ▸
-Login Items & Extensions ▸ Camera Extensions**. That is a one-off.
+### A workspace for each job
 
-## Calibrate it first
+**Inspection**, shown above, gives you a large image with sensor settings close
+at hand. The other four rearrange the window around the task and keep your
+measurements in place.
 
-In the normal range, wait for automatic NUC to finish with the camera still
-and a scene with thermal contrast in view. Retry with **⌘R** if needed.
-After warm-up, aim the centre crosshair
-at something whose temperature you actually know and press **⌘K**.
+<table>
+<tr>
+<td width="50%"><img src="docs/images/electronics.png" alt="Electronics workspace with markers, comparison and capture panels"></td>
+<td width="50%"><img src="docs/images/analysis.png" alt="Analysis workspace with a two-minute temperature chart below the image"></td>
+</tr>
+<tr>
+<td valign="top"><b>Electronics</b><br>Compare components, track them and flag new hot or cold areas</td>
+<td valign="top"><b>Analysis</b><br>Watch temperature change over time on a large chart</td>
+</tr>
+<tr>
+<td><img src="docs/images/presentation.png" alt="Presentation workspace with an enlarged thermal image"></td>
+<td><img src="docs/images/building.png" alt="Building workspace with isotherms every 0.5 °C over a warm rectangular object"></td>
+</tr>
+<tr>
+<td valign="top"><b>Presentation</b><br>The biggest picture, with the least around it</td>
+<td valign="top"><b>Building</b><br>Isotherms, thermal bridges, mould risk and heat-loss estimates for walls</td>
+</tr>
+</table>
 
-Use a large, uniform surface and an independently measured surface temperature.
-A forehead is not a known 36°C reference, and a shiny pot wall does not measure
-like the water inside it. For two references, use surfaces with similar high
-emissivity. A bad pair stretches the readings of the entire scene.
+### Make the picture clearer
 
-Standard saves values per range. Camera conditions can change, so
-check it after warm-up against a known reference. Do not copy it between cameras.
-See [calibration guidance](docs/using.md#calibrating-the-native-app).
+<img src="docs/images/palettes.png" alt="The six palettes: Ironbow, White Hot, Black Hot, Rainbow, Hot and Inferno">
 
-For controlled comparisons on one material, the optional
-[Empirical engine](docs/using.md#choosing-the-temperature-engine) fits three
-references and checks two more. Its accuracy on hardware remains unverified.
+- Six palettes, with an automatic or locked temperature scale
+- Rotation in 90° steps, with measurements that turn with the picture
+- Optional on-device [2× AI upscaling](docs/upscaling.md). Measurement
+  resolution stays at 256×192
+- RGB contours and thermal overlay from an ordinary camera
+  ([beta](docs/using.md#aligning-an-ordinary-camera-with-thermal-video-beta))
 
-## What you need
+### Save it or share it live
 
-The same DMG runs on Intel and Apple Silicon Macs with macOS 14 or later.
-The app includes the three Core ML models. You do not need Xcode, Python
-or Homebrew to run it. Allow camera access on each Mac.
+| | |
+|---|---|
+| **Photo** | PNG, with an optional temperature matrix in CSV |
+| **Video** | H.264, with measurements and on-image plots included |
+| **Time-lapse** | Stills at a set interval |
+| **Log** | Your measurements over time, in CSV |
+| **Virtual camera** | Live thermal video in Teams, Zoom, Meet and FaceTime |
 
-For thermal measurements, connect an Xinfrared or Xtherm **T2S+**, hardware
-revision V2 (USB `0x1514:0x0001`). This release supports that revision only.
-See [how it works](docs/how-it-works.md) for details.
+Show a client the hot connector you just found without exporting anything
+first. Also a reliable way to derail a standup.
 
-## Build it yourself
+## Get started
 
-You need Xcode, `brew install xcodegen`, and an Apple Developer account,
-because a system extension will not load unsigned.
+**You need** macOS 14 or later and a **T2S+ hardware revision V2**
+(USB `0x1514:0x0001`). Other revisions are not supported.
 
-```bash
-./build.sh --run
-```
+1. [Download the latest DMG](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
+   and drag **T2SCamera** into **Applications**.
+2. Connect the camera, open the app and allow camera access.
+3. Hold the camera still while the automatic shutter correction (NUC)
+   finishes. Press **⌘R** to repeat it.
+4. Click for a spot or drag for an area. Press **⌘S** to save a photo.
 
-That finds Xcode and your signing team on its own, so there is nothing to edit
-first. Nothing in the source hard-codes anybody's team identifier.
-[Building and releasing](docs/building.md) covers signing, notarisation and
-producing a disk image.
+Releases are signed and notarised. You do not need Xcode, Python or Homebrew.
+
+<details>
+<summary><b>Set up the virtual camera (optional)</b></summary>
+
+<br>
+
+1. Keep the app in `/Applications`. macOS will not load the extension from
+   anywhere else.
+2. Choose **Install / Manage Camera Extension…** from the app menu and click
+   **Activate**.
+3. Approve it under **System Settings ▸ General ▸ Login Items & Extensions ▸
+   Camera Extensions**.
+4. Pick **T2S+ Thermal Camera** in your video app.
+
+</details>
+
+## Calibrate before you trust a number
+
+After warm-up, aim the centre crosshair at a large, uniform, matte surface
+whose temperature you have measured independently, then press **⌘K**.
+
+> [!TIP]
+> A forehead is not a 36 °C reference, and a shiny pot does not read like the
+> water inside it. Without a known reference, treat readings as indicative.
+
+Calibration belongs to one camera and one range, so do not copy it between
+units. The [calibration guide](docs/using.md#calibrating-the-native-app) covers
+two-point calibration and the experimental
+[Empirical engine](docs/using.md#choosing-the-temperature-engine), whose
+accuracy on hardware remains unverified.
 
 ## Documentation
 
-* [Start here](docs/README.md) for installation, upgrades, shortcuts,
-  formats, privacy and troubleshooting
-* [Test results and limits](docs/algorithm-validation.md) and
-  [Core ML models and benchmarks](docs/upscaling.md)
-* [Instrukcja po polsku](docs/start-pl.md) i [karta pomiarów](docs/testy-t2s.pdf)
-* [Using the app](docs/using.md), for the measurement tools and everything the
-  window does
-* [How it works](docs/how-it-works.md), on the radiometry, the USB back door
-  the firmware exposes, and why the obvious approaches all fail on macOS
-* [Building and releasing](docs/building.md)
-* [The Python prototype](docs/python-prototype.md), kept as the reference
-  implementation the Swift port is checked against
+| Guide | What is inside |
+|---|---|
+| [Start here](docs/README.md) | Installation, shortcuts, file formats, privacy, troubleshooting |
+| [Using the app](docs/using.md) | Every tool and setting |
+| [Po polsku](docs/start-pl.md) | Instrukcja i [karta pomiarów](docs/testy-t2s.pdf) |
+| [How it works](docs/how-it-works.md) | Radiometry, USB control and the virtual camera |
+| [Test results and limits](docs/algorithm-validation.md) | What has been verified, and what has not |
+| [Python prototype](docs/python-prototype.md) | The reference the Swift port is checked against |
 
-## Licence
+## Build from source
 
-GPLv3, because the temperature model is a port of
+You need Xcode, an Apple Developer account and XcodeGen.
+
+```bash
+brew install xcodegen
+./build.sh --run
+```
+
+The script finds Xcode and your signing team on its own.
+See [building and releasing](docs/building.md) for signing and notarisation.
+
+## Credits and licence
+
+The temperature model is a port of
 [IR-Py-Thermal](https://github.com/diminDDL/IR-Py-Thermal) by diminDDL, who
 reverse-engineered it for this camera family. Without that work this project
 would not exist. USB control in the prototype uses
 [uvc-util](https://github.com/jtfrey/uvc-util) (MIT).
 
-See the [project licence](LICENSE) and [third-party notices](camera_extension/T2SCameraApp/Resources/ThirdPartyNotices.txt)
-for the bundled components and their attributions. The Standard engine
-retains its Python lineage. The experimental engine ships in the same GPLv3 app.
+Released under [GPLv3](LICENSE). See also the
+[third-party notices](camera_extension/T2SCameraApp/Resources/ThirdPartyNotices.txt).
