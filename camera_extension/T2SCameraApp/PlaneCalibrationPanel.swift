@@ -15,6 +15,9 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
     private var saveButton = NSButton()
     private var previewBase: RGBAlignment?
     private var previewApplied: RGBAlignment?
+    var hasPreview: Bool { previewBase != nil }
+    private let progress = NSTextField(labelWithString: "Freeze both views to begin")
+    private var previewButton = NSButton()
     private var fitted: PlaneCalibration?
     private var workToken = UUID()
 
@@ -61,13 +64,16 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
         mode.selectedSegment = 0; mode.target = self; mode.action = #selector(changeMode(_:))
         edges.state = .on; edges.target = self; edges.action = #selector(updateOverlay(_:))
         saveButton = button("Save plane profile", #selector(save(_:))); saveButton.isEnabled = false
+        previewButton = button("Preview plane", #selector(preview(_:)))
+        previewButton.isEnabled = false
+        progress.font = .systemFont(ofSize: 15, weight: .semibold)
         let root = NativeWorkspace.stack([
-            label("Fix both cameras and focus on the board. Calibrate at the board height; tall parts may still show parallax. The IR temperature matrix stays unchanged."),
+            progress,
             NativeWorkspace.stack([button("Start RGB", #selector(startRGB(_:))), button("Freeze pair", #selector(freeze(_:))), mode]),
             images,
             label("Click the same physical corner in RGB and IR: numbers must match. Drag a point to correct it; right-click deletes its pair. Use 4–30 points around the surface. Extra points check fit consistency."),
             NativeWorkspace.stack([button("Suggest board corners", #selector(suggest(_:))), button("Undo last pair", #selector(undo(_:))),
-                                   button("Clear points", #selector(clear(_:))), button("Preview plane", #selector(preview(_:))), edges]),
+                                   button("Clear points", #selector(clear(_:))), previewButton, edges]),
             status,
             overlay,
             NativeWorkspace.stack([label("Profile"), profileName, saveButton, button("Cancel preview", #selector(cancel(_:)))])], vertical: true)
@@ -93,7 +99,8 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
         rgbView.image = value.rgbDisplay; irView.image = value.thermal
         rgbView.points = []; irView.points = []
         rgbView.region = CGRect(x: 0, y: 0, width: 1, height: 1); irView.region = rgbView.region
-        overlay.image = nil
+        mode.selectedSegment = 0; changeMode(nil)
+        pointsChanged()
         status.stringValue = String(format: "Frozen pair · arrival Δt %+.0f ms · IR %@. Mark corresponding corners, or select the board area in both images and request suggestions.", value.arrivalDeltaMS, value.rotation.displayName)
     }
     @objc private func changeMode(_ sender: Any?) {
@@ -107,7 +114,18 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
     }
     private func pointsChanged() {
         workToken = UUID(); cancelPreview(); overlay.image = nil
-        status.stringValue = "RGB: \(rgbView.points.count) points · IR: \(irView.points.count) points. Match numbers on the same physical features, then Preview plane."
+        rgbView.highlight = nil; irView.highlight = nil
+        let rgb = rgbView.points.count, ir = irView.points.count
+        let count = min(rgb, ir)
+        previewButton.isEnabled = rgb == ir && count >= 4
+        if rgb != ir {
+            progress.stringValue = "Match point \(count + 1) in \(rgb > ir ? "IR" : "RGB")"
+        } else if count < 4 {
+            progress.stringValue = "\(count) of 4 pairs   ·   Mark the same corner in both images"
+        } else {
+            progress.stringValue = "\(count) pairs   ·   Preview the match or add interior points"
+        }
+        status.stringValue = "RGB \(rgb)   ·   IR \(ir)   ·   Use at least six well-spaced pairs to help identify misplaced points."
     }
     private func removePair(_ index: Int) {
         if rgbView.points.indices.contains(index) { rgbView.points.remove(at: index) }
@@ -138,6 +156,7 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
                 switch result {
                 case let .success((rgb, ir)):
                     self.rgbView.points = rgb; self.irView.points = ir
+                    self.pointsChanged()
                     self.mode.selectedSegment = 0; self.changeMode(nil)
                     self.status.stringValue = "Four corner pairs proposed — verify that both outlines are the SAME board and that numbers match physical corners. Drag to correct; add points to check the interior. Nothing applied yet."
                 case let .failure(error): self.status.stringValue = error.localizedDescription
@@ -148,9 +167,11 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
     @objc func preview(_ sender: Any?) {
         guard let snapshot else { status.stringValue = "Freeze a live pair first."; return }
         guard rgbView.points.count == irView.points.count else { status.stringValue = "Complete each pair: RGB and IR must have the same number of points."; return }
+        workToken = UUID()
+        let pairs = zip(rgbView.points, irView.points).map { PlaneFitter.Pair(rgb: snapshot.nativeRGB($0), ir: $1) }
+        let size = CGSize(width: snapshot.thermal.width, height: snapshot.thermal.height)
         do {
-            let pairs = zip(rgbView.points, irView.points).map { PlaneFitter.Pair(rgb: snapshot.nativeRGB($0), ir: $1) }
-            let fit = try PlaneFitter.fit(pairs, irSize: CGSize(width: snapshot.thermal.width, height: snapshot.thermal.height))
+            let fit = try PlaneFitter.fit(pairs, irSize: size)
             let plane = PlaneCalibration(name: profileName.stringValue, transform: fit.transform, irRotation: snapshot.rotation.rawValue,
                                          rgbAspect: Double(snapshot.rgb.width) / Double(snapshot.rgb.height), rms: fit.rms, pointCount: pairs.count)
             let old = camera.alignment
@@ -159,8 +180,16 @@ final class PlaneCalibrationPanel: NSWindowController, NSWindowDelegate {
             fitted = plane; previewApplied = camera.alignment; saveButton.isEnabled = true
             status.stringValue = String(format: "Preview · %d pairs · RMS %.2f IR px. %@ Inspect contours across the board before saving.", pairs.count, fit.rms,
                 pairs.count == 4 ? "Four pairs define an exact warp; zero error is not independent validation." : "Residual measures agreement of the selected points.")
+            progress.stringValue = String(format: "%d pairs   ·   RMS %.2f px   ·   Largest residual %.2f px", pairs.count, fit.rms, fit.errors.max() ?? 0)
             updateOverlay(nil)
-        } catch { cancelPreview(); overlay.image = nil; status.stringValue = error.localizedDescription }
+        } catch {
+            cancelPreview(); overlay.image = nil; status.stringValue = error.localizedDescription
+            if let suspect = PlaneFitter.suspect(pairs, irSize: size) {
+                rgbView.highlight = suspect.index; irView.highlight = suspect.index
+                progress.stringValue = String(format: "Check pair %d   ·   %.1f IR px from the prediction of the other points", suspect.index + 1, suspect.error)
+                status.stringValue = "Drag the highlighted point to its matching feature, or right-click to remove the pair. Then preview again."
+            }
+        }
     }
     @objc private func updateOverlay(_ sender: Any?) {
         guard let snapshot, let fitted else { return }
@@ -186,6 +215,7 @@ private final class PlanePanelBackground: NSView {
 }
 
 final class PlanePointView: NSView {
+    var highlight: Int? { didSet { needsDisplay = true } }
     var image: CGImage? { didSet { needsDisplay = true } }
     var points: [CGPoint] = [] { didSet { needsDisplay = true } }
     var region = CGRect(x: 0, y: 0, width: 1, height: 1) { didSet { needsDisplay = true } }
@@ -221,10 +251,14 @@ final class PlanePointView: NSView {
         NSColor.systemYellow.setStroke(); let outline = NSBezierPath(rect: roi); outline.lineWidth = 1.5; outline.stroke()
         for (i, value) in points.enumerated() {
             let p = display(value), dot = NSBezierPath(ovalIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10))
-            NSColor.systemCyan.setFill(); dot.fill(); NSColor.black.setStroke(); dot.lineWidth = 2; dot.stroke()
+            if highlight == i {
+                let ring = NSBezierPath(ovalIn: dot.bounds.insetBy(dx: -6, dy: -6))
+                NSColor.systemOrange.setStroke(); ring.lineWidth = 3; ring.stroke()
+            }
+            (highlight == i ? NSColor.systemOrange : NSColor.systemCyan).setFill(); dot.fill(); NSColor.black.setStroke(); dot.lineWidth = 2; dot.stroke()
             NSGraphicsContext.saveGraphicsState()
             let badge = CGRect(x: min(bounds.maxX - 26, p.x + 8), y: max(0, p.y - 12), width: 24, height: 21)
-            NSColor.white.setFill(); NSBezierPath(roundedRect: badge, xRadius: 3, yRadius: 3).fill()
+            (highlight == i ? NSColor.systemOrange : NSColor.white).setFill(); NSBezierPath(roundedRect: badge, xRadius: 3, yRadius: 3).fill()
             NSAttributedString(string: "\(i + 1)", attributes: [.font: NSFont.boldSystemFont(ofSize: 14), .foregroundColor: NSColor.black])
                 .draw(in: badge.insetBy(dx: 3, dy: 1))
             NSGraphicsContext.restoreGraphicsState()

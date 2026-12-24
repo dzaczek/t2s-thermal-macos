@@ -130,7 +130,10 @@ extension ThermalViewController: NSToolbarDelegate {
             item.label = "Calibrate"
 
         case ToolbarID.nuc:
-            item.view = NSButton(title: "NUC", target: self, action: #selector(runNUC(_:)))
+            let button = NSButton(title: "NUC", target: self, action: #selector(runNUC(_:)))
+            nucAdvice.apply(to: button)
+            item.view = button
+            if flag { toolbarNUC = button }
             item.label = "Recalibrate sensor"
 
         case ToolbarID.photo:

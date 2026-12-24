@@ -117,6 +117,27 @@ struct ThermalRenderer {
         var rgbImage: CGImage?
         var rgbAlignment = RGBAlignment()
         var fusionNote = ""
+        /// Local contrast was raised, so colours no longer match the scale bar exactly.
+        var detailEnhanced = false
+        /// Set when colours are not spread evenly over the scale.
+        var toneCurve: ToneCurve?
+        /// Set in the Building workspace only.
+        var building: BuildingAnalysis?
+        /// Drawn instead of `normalized` when present.
+        var upscaled: SuperResolution.Picture?
+        /// Result of `contourLayer(for:)` when it was made ahead of time.
+        var contours: CGImage?
+
+        /// Marked areas stand out only on grey.
+        var shownPalette: Palette { building?.bands.isEmpty == false ? .whiteHot : palette }
+
+        /// Temperature drawn with palette position `level`, 0...1.
+        func temperature(at level: Double) -> Double {
+            let level = building?.reversesColours == true ? 1 - level : level
+            return scaleMin + (toneCurve?.fraction(level) ?? level) * (scaleMax - scaleMin)
+        }
+        /// Difference from the chosen reference, per object name.
+        var comparisons: [String: TemperatureComparison.Reading] = [:]
     }
 
     private static let alarmHot = NSColor(calibratedRed: 1.0, green: 0.15, blue: 0.15, alpha: 1)
@@ -135,14 +156,29 @@ struct ThermalRenderer {
 
         ctx.setFillColor(NSColor.black.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        let hasRGB = frame.rgbImage.map { frame.rgbAlignment.mode != 0 && drawRGB($0, alignment: frame.rgbAlignment, place: place, in: ctx) } ?? false
+        let hasRGB = frame.rgbImage.map { [1, 2].contains(frame.rgbAlignment.mode) && drawRGB($0, alignment: frame.rgbAlignment, place: place, in: ctx) } ?? false
 
         // Thermal image, upscaled.
-        let lut = frame.palette.lut
-        var rgba = [UInt8](repeating: 255, count: imgW * imgH * 4)
+        let lut = frame.shownPalette.lut
+        let bands = frame.building?.bands ?? []
+        let upscaled = frame.upscaled.flatMap { $0.pixels.count == imgW * imgH * 4 ? $0 : nil }
+        let shown = upscaled?.pixels ?? frame.normalized
+        let factor = upscaled == nil ? 1 : 2
+        let picW = imgW * factor, picH = imgH * factor
+        var rgba = [UInt8](repeating: 255, count: picW * picH * 4)
         let hot = rgbComponents(alarmHot), cold = rgbComponents(alarmCold)
-        for i in 0..<(imgW * imgH) {
-            let t = frame.temperatures[i]
+        for i in 0..<(picW * picH) {
+            // Thresholds always use the measured pixel, not the enlarged picture.
+            let t = frame.temperatures[factor == 1 ? i : (i / picW / 2) * imgW + (i % picW) / 2]
+            if !t.isFinite {
+                // Hatch outside the measured span independently of the palette,
+                // thresholds and building bands. Never paint invalid data as cold.
+                let stripe: UInt8 = ((i / picW + i % picW) / factor) % 6 < 2 ? 145 : 40
+                rgba[i * 4] = stripe
+                rgba[i * 4 + 1] = stripe
+                rgba[i * 4 + 2] = stripe
+                continue
+            }
             if let above = frame.isothermAbove, t >= above {
                 rgba[i * 4 + 0] = hot.0; rgba[i * 4 + 1] = hot.1; rgba[i * 4 + 2] = hot.2
                 continue
@@ -151,14 +187,18 @@ struct ThermalRenderer {
                 rgba[i * 4 + 0] = cold.0; rgba[i * 4 + 1] = cold.1; rgba[i * 4 + 2] = cold.2
                 continue
             }
-            let v = Int(frame.normalized[i])
+            if !bands.isEmpty, let band = bands.first(where: { t < $0.limit }) {
+                rgba[i * 4 + 0] = band.colour.0; rgba[i * 4 + 1] = band.colour.1; rgba[i * 4 + 2] = band.colour.2
+                continue
+            }
+            let v = Int(shown[i])
             rgba[i * 4 + 0] = lut[v * 3 + 0]
             rgba[i * 4 + 1] = lut[v * 3 + 1]
             rgba[i * 4 + 2] = lut[v * 3 + 2]
         }
         if let provider = CGDataProvider(data: Data(rgba) as CFData),
-           let thermal = CGImage(width: imgW, height: imgH, bitsPerComponent: 8,
-                                 bitsPerPixel: 32, bytesPerRow: imgW * 4,
+           let thermal = CGImage(width: picW, height: picH, bitsPerComponent: 8,
+                                 bitsPerPixel: 32, bytesPerRow: picW * 4,
                                  space: CGColorSpaceCreateDeviceRGB(),
                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                                  provider: provider, decode: nil,
@@ -169,6 +209,23 @@ struct ThermalRenderer {
             }
             ctx.draw(thermal, in: place.rect)
             ctx.setAlpha(1)
+        }
+        if let contours = frame.contours ?? contourLayer(for: frame) {
+            ctx.saveGState()
+            ctx.setAlpha(frame.rgbAlignment.alpha)
+            ctx.interpolationQuality = .low
+            ctx.draw(contours, in: CGRect(x: 0, y: 0, width: imageAreaWidth, height: outputHeight))
+            ctx.restoreGState()
+        }
+
+        var buildingNote = ""
+        if let building = frame.building {
+            if building.shown != .picture { buildingNote = building.note }
+            if building.showsIsotherms {
+                let lines = BuildingAnalysis.isotherms(frame.temperatures, width: imgW, height: imgH, step: building.isothermStep)
+                drawIsotherms(lines.path, place: place, in: ctx)
+                buildingNote = (buildingNote.isEmpty ? building.note : buildingNote) + String(format: " · LINES EVERY %g °C", lines.step)
+            }
         }
 
         drawScaleBar(ctx, frame: frame, x: imageAreaWidth, width: barWidth, height: h)
@@ -186,7 +243,7 @@ struct ThermalRenderer {
             marker(ctx, at: minPt, color: .systemBlue,
                    label: String(format: "%.1fC", frame.extremes.minValue), bounds: canvas)
         }
-        if frame.showsCentre {
+        if frame.showsCentre && frame.centerTemp.isFinite {
             marker(ctx, at: centerPt, color: .white,
                    label: String(format: "%.1fC", frame.centerTemp), bounds: canvas)
         }
@@ -195,9 +252,17 @@ struct ThermalRenderer {
         drawMeasurements(ctx, frame: frame, place: place)
 
         let hud = "\(frame.palette.displayName)   \(frame.calibrationNote)"
+            + (frame.detailEnhanced ? "   DETAIL ENHANCED" : "")
+            + (frame.toneCurve != nil ? "   AUTO CONTRAST" : "")
+            + (upscaled.map { "   AI UPSCALED · \($0.network.displayName)" } ?? "")
         draw(text: hud, in: ctx, at: CGPoint(x: u(10), y: u(8)), size: u(13), color: .systemYellow)
         if !frame.fusionNote.isEmpty {
             draw(text: frame.fusionNote, in: ctx, at: CGPoint(x: u(10), y: u(28)), size: u(10), color: .white)
+        }
+
+        if !buildingNote.isEmpty {
+            draw(text: buildingNote, in: ctx, at: CGPoint(x: u(10), y: u(frame.fusionNote.isEmpty ? 28 : 44)),
+                 size: u(10), color: .white)
         }
 
         if let note = frame.recordingNote {
@@ -210,13 +275,41 @@ struct ThermalRenderer {
         return ctx.makeImage()
     }
 
+    private static func drawIsotherms(_ path: CGPath, place: Layout, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.clip(to: place.rect)
+        ctx.translateBy(x: place.rect.minX, y: place.rect.maxY)
+        ctx.scaleBy(x: place.pixel, y: -place.pixel)
+        // Dark under light, to show on any palette.
+        for (width, white, alpha) in [(u(1.8), 0.0, 0.45), (u(0.7), 1.0, 0.9)] {
+            ctx.setLineWidth(width / place.pixel)
+            ctx.setStrokeColor(CGColor(gray: white, alpha: alpha))
+            ctx.addPath(path)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    /// Half size: edges of a 256-pixel sensor image do not need more, and this
+    /// has to fit in the frame's time.
+    static func contourLayer(for frame: Frame) -> CGImage? {
+        guard frame.rgbAlignment.mode == 3, let image = frame.rgbImage else { return nil }
+        let place = layout(imgW: frame.imageWidth, imgH: frame.imageHeight)
+        return ContourOverlay.layer(width: imageAreaWidth / 2, height: outputHeight / 2, draw: {
+            $0.scaleBy(x: 0.5, y: 0.5)
+            return drawRGB(image, alignment: frame.rgbAlignment, place: place, in: $0, detail: 0.5)
+        })
+    }
+
+    /// `detail` below 1 is for a context of that relative size: resampling to
+    /// full quality would be thrown away there.
     private static func drawRGB(_ image: CGImage, alignment: RGBAlignment,
-                                place: Layout, in ctx: CGContext) -> Bool {
+                                place: Layout, in ctx: CGContext, detail: CGFloat = 1) -> Bool {
         guard alignment.isValid else { return false }
         if let plane = alignment.plane {
             guard abs(Double(image.width) / Double(image.height) - plane.rgbAspect) < 0.01,
                   let warped = PlaneImages.warp(image, transform: plane.transform,
-                      width: Int(place.rect.width.rounded()), height: Int(place.rect.height.rounded())) else { return false }
+                      width: Int((place.rect.width * detail).rounded()), height: Int((place.rect.height * detail).rounded())) else { return false }
             ctx.saveGState(); ctx.clip(to: place.rect); ctx.draw(warped, in: place.rect); ctx.restoreGState()
             return true
         }
@@ -230,7 +323,7 @@ struct ThermalRenderer {
         let scale = min(CGFloat(ThermalCapture.width) / CGFloat(image.width),
                         CGFloat(ThermalCapture.imageHeight) / CGFloat(image.height)) * place.pixel * alignment.zoom
         ctx.scaleBy(x: alignment.mirrored ? -scale : scale, y: scale)
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = detail < 1 ? .low : .high
         ctx.draw(image, in: CGRect(x: -CGFloat(image.width) / 2, y: -CGFloat(image.height) / 2,
                                    width: CGFloat(image.width), height: CGFloat(image.height)))
         ctx.restoreGState()
@@ -278,12 +371,13 @@ struct ThermalRenderer {
             let b = m.bounds(width: place.imgW, height: place.imgH)
             let rect = place.box(x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1)
             let track = trackColour(m, frame: frame)
+            let colour = alarmColour(m, frame: frame) ?? track ?? .white
 
             ctx.saveGState()
             ctx.setLineWidth(u(2))
             ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.7).cgColor)
             ctx.stroke(rect.insetBy(dx: -u(1), dy: -u(1)))
-            ctx.setStrokeColor((track ?? .white).cgColor)
+            ctx.setStrokeColor(colour.cgColor)
             // A tracked object is drawn dashed while it is lost, so a marker
             // that has stopped following something is obvious at a glance
             // rather than looking like a perfectly good reading.
@@ -301,10 +395,10 @@ struct ThermalRenderer {
                 ? String(format: "%@ %.1fC", m.name, r.average)
                 : String(format: "%@ %.1f/%.1f/%.1fC", m.name, r.minValue, r.average, r.maxValue)
             let suffix = (m.emissivity.map { String(format: " e%.2f", $0) } ?? "")
-                + trackSuffix(m, frame: frame)
+                + comparisonSuffix(m, frame: frame) + trackSuffix(m, frame: frame)
             draw(text: label + suffix, in: ctx,
                  at: CGPoint(x: rect.minX, y: rect.maxY + u(3)), size: u(12),
-                 color: track ?? .white)
+                 color: colour)
 
             if let history = frame.histories[m.name], history.count > 1 {
                 sparkline(ctx, values: history,
@@ -320,6 +414,7 @@ struct ThermalRenderer {
                                  place: Layout, frame: Frame) {
         let a = place.centre(x: m.x, y: m.y), b = place.centre(x: m.x2, y: m.y2)
         let track = trackColour(m, frame: frame)
+        let colour = alarmColour(m, frame: frame) ?? track ?? .white
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -327,7 +422,7 @@ struct ThermalRenderer {
         ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.7).cgColor)
         ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
         ctx.setLineWidth(u(2))
-        ctx.setStrokeColor((track ?? .white).cgColor)
+        ctx.setStrokeColor(colour.cgColor)
         if track != nil && frame.lostTracks.contains(m.name) {
             ctx.setLineDash(phase: 0, lengths: [u(6), u(4)])
         }
@@ -336,7 +431,7 @@ struct ThermalRenderer {
 
         // End caps, so a line is distinguishable from an area's edge.
         for p in [a, b] {
-            ctx.setFillColor((track ?? .white).cgColor)
+            ctx.setFillColor(colour.cgColor)
             ctx.fillEllipse(in: CGRect(x: p.x - u(3), y: p.y - u(3), width: u(6), height: u(6)))
         }
 
@@ -344,11 +439,11 @@ struct ThermalRenderer {
 
         let label = String(format: "%@ min %.1f  avg %.1f  med %.1f  max %.1fC",
                            m.name, r.minValue, r.average, r.median, r.maxValue)
-            + trackSuffix(m, frame: frame)
+            + comparisonSuffix(m, frame: frame) + trackSuffix(m, frame: frame)
         var ly = Swift.max(a.y, b.y) + u(4)
         if ly > place.rect.maxY - u(16) { ly = Swift.min(a.y, b.y) - u(16) }
         draw(text: label, in: ctx, at: CGPoint(x: Swift.min(a.x, b.x), y: ly),
-             size: u(12), color: track ?? .white)
+             size: u(12), color: colour)
     }
 
     /// Shared overlay for live view, photos, recordings and virtual output.
@@ -390,6 +485,14 @@ struct ThermalRenderer {
     private static func trackColour(_ m: Measurement, frame: Frame) -> NSColor? {
         guard m.tracked else { return nil }
         return frame.lostTracks.contains(m.name) ? .systemOrange : .systemGreen
+    }
+
+    private static func alarmColour(_ m: Measurement, frame: Frame) -> NSColor? {
+        frame.comparisons[m.name]?.alarm == true ? .systemRed : nil
+    }
+
+    private static func comparisonSuffix(_ m: Measurement, frame: Frame) -> String {
+        frame.comparisons[m.name].map { String(format: "  \u{0394}%+.1f", $0.delta) } ?? ""
     }
 
     private static func trackSuffix(_ m: Measurement, frame: Frame) -> String {
@@ -435,7 +538,9 @@ struct ThermalRenderer {
     }
 
     private static func drawScaleBar(_ ctx: CGContext, frame: Frame, x: Int, width: Int, height: Int) {
-        let lut = frame.palette.lut
+        let lut = frame.shownPalette.lut
+        let building = frame.building.flatMap { $0.shown == .picture ? nil : $0 }
+        let bands = building?.bands ?? []
         let barX = x + Int(u(10)), barW = Int(u(20))
         for y in 0..<height {
             // Top of the bar is the hot end.
@@ -444,16 +549,33 @@ struct ThermalRenderer {
             ctx.setFillColor(red: CGFloat(lut[v * 3 + 0]) / 255.0,
                              green: CGFloat(lut[v * 3 + 1]) / 255.0,
                              blue: CGFloat(lut[v * 3 + 2]) / 255.0, alpha: 1)
+            if !bands.isEmpty, let band = bands.first(where: { frame.temperature(at: t) < $0.limit }) {
+                ctx.setFillColor(red: CGFloat(band.colour.0) / 255, green: CGFloat(band.colour.1) / 255,
+                                 blue: CGFloat(band.colour.2) / 255, alpha: 1)
+            }
             ctx.fill(CGRect(x: barX, y: height - 1 - y, width: barW, height: 1))
         }
         // Ends of the bar are the ends of the colour ramp, not the frame's
         // extremes -- under manual level/span those differ, and labelling the
         // bar with anything but the ramp makes the colours mean nothing.
-        draw(text: String(format: "%.1f", frame.scaleMax), in: ctx,
+        func label(_ level: Double) -> String {
+            let value = frame.temperature(at: level)
+            return building?.scaleLabel(value) ?? String(format: "%.1f", value)
+        }
+        draw(text: label(1), in: ctx,
              at: CGPoint(x: CGFloat(barX + barW) + u(4), y: CGFloat(height) - u(16)),
              size: u(11), color: .white)
-        draw(text: String(format: "%.1f", frame.scaleMin), in: ctx,
+        draw(text: label(0), in: ctx,
              at: CGPoint(x: CGFloat(barX + barW) + u(4), y: u(4)), size: u(11), color: .white)
+        // Uneven colours: say what the ones in between stand for.
+        if frame.toneCurve != nil || building != nil {
+            for step in 1..<8 {
+                let level = Double(step) / 8
+                draw(text: label(level), in: ctx,
+                     at: CGPoint(x: CGFloat(barX + barW) + u(4), y: CGFloat(height) * level - u(7)),
+                     size: u(11), color: .white)
+            }
+        }
     }
 
     private static func marker(_ ctx: CGContext, at p: CGPoint, color: NSColor, label: String,

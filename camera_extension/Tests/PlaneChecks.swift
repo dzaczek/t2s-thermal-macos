@@ -15,7 +15,11 @@ enum PlaneChecks {
         }
         let line = (0..<6).map { i in PlaneFitter.Pair(rgb: .init(x: Double(i)/6, y: 0.5), ir: .init(x: Double(i)/6, y: 0.6)) }
         precondition((try? PlaneFitter.fit(line, irSize: CGSize(width: 256, height: 192))) == nil)
+        let irSize = CGSize(width: 256, height: 192)
+        precondition(PlaneFitter.suspect(pairs, irSize: irSize) == nil)
+        precondition(PlaneFitter.suspect(Array(pairs.prefix(4)), irSize: irSize) == nil)
         var wrong = pairs; wrong[5].ir = CGPoint(x: 0.1, y: 0.95)
+        precondition(PlaneFitter.suspect(wrong, irSize: irSize)?.index == 5)
         precondition((try? PlaneFitter.fit(wrong, irSize: CGSize(width: 256, height: 192))) == nil)
         precondition(!PlaneHomography(m: [1,0,0,0,1,0,-2,0,1]).isValid, "Reject a pole through the image")
         precondition(!PlaneHomography(m: [1,2]).isValid)

@@ -81,13 +81,35 @@ enum PlaneFitter {
         }) / 2
     }
     private static func spread(_ points: [CGPoint]) -> Double {
-        let n = Double(points.count), x = points.reduce(0) { $0 + $1.x } / Double(points.count)
-        let y = points.reduce(0) { $0 + $1.y } / n
-        let xx = points.reduce(0) { $0 + pow($1.x - x, 2) } / n
-        let yy = points.reduce(0) { $0 + pow($1.y - y, 2) } / n
-        let xy = points.reduce(0) { $0 + ($1.x - x) * ($1.y - y) } / n
+        let n = Double(points.count), x = points.reduce(0) { $0 + Double($1.x) } / Double(points.count)
+        let y = points.reduce(0) { $0 + Double($1.y) } / n
+        let xx = points.reduce(0) { $0 + pow(Double($1.x) - x, 2) } / n
+        let yy = points.reduce(0) { $0 + pow(Double($1.y) - y, 2) } / n
+        let xy = points.reduce(0) { $0 + (Double($1.x) - x) * (Double($1.y) - y) } / n
         return (xx + yy - hypot(xx - yy, 2 * xy)) / 2
     }
+    // With at least five remaining pairs the fit is overdetermined. Flag
+    // only a clear improvement, and never silently discard a user's point.
+    static func suspect(_ pairs: [Pair], irSize: CGSize) -> (index: Int, error: Double)? {
+        guard (6...30).contains(pairs.count) else { return nil }
+        var candidates: [(index: Int, error: Double, rms: Double)] = []
+        for i in pairs.indices {
+            var rest = pairs
+            let omitted = rest.remove(at: i)
+            guard let fit = try? fit(rest, irSize: irSize),
+                  let predicted = fit.transform.project(omitted.rgb) else { continue }
+            let error = hypot((predicted.x - omitted.ir.x) * irSize.width,
+                              (predicted.y - omitted.ir.y) * irSize.height)
+            if error > max(5, 3 * fit.rms) {
+                candidates.append((i, error, fit.rms))
+            }
+        }
+        candidates.sort { $0.rms < $1.rms }
+        guard let best = candidates.first else { return nil }
+        if candidates.count > 1 && candidates[1].rms < best.rms * 1.5 + 0.1 { return nil }
+        return (best.index, best.error)
+    }
+
     static func fit(_ pairs: [Pair], irSize: CGSize) throws -> Fit {
         guard (4...30).contains(pairs.count), irSize.width > 0, irSize.height > 0 else {
             throw Failure.message("Mark 4–30 matching points, spread across the same flat surface.")
@@ -177,7 +199,7 @@ enum PlaneImages {
     static func warp(_ image: CGImage, transform: PlaneHomography, width: Int, height: Int) -> CGImage? {
         guard transform.isValid, width > 0, height > 0 else { return nil }
         let p = PlaneHomography.corners.compactMap(transform.project)
-        func vector(_ i: Int) -> CIVector { CIVector(x: p[i].x * Double(width), y: (1 - p[i].y) * Double(height)) }
+        func vector(_ i: Int) -> CIVector { CIVector(x: p[i].x * CGFloat(width), y: (1 - p[i].y) * CGFloat(height)) }
         let filter = CIFilter(name: "CIPerspectiveTransform", parameters: [kCIInputImageKey: CIImage(cgImage: image),
             "inputTopLeft": vector(0), "inputTopRight": vector(1), "inputBottomRight": vector(2), "inputBottomLeft": vector(3)])
         guard let output = filter?.outputImage else { return nil }

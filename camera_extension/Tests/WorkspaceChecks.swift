@@ -13,6 +13,8 @@ enum WorkspaceChecks {
         NSApp.setActivationPolicy(.accessory)
         MeasurementChecks.run()
         try PlaneChecks.run()
+        EnhancementChecks.run()
+        BuildingChecks.run()
         let controller = ThermalViewController(startsCapture: false)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1380, height: 900),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -28,10 +30,15 @@ enum WorkspaceChecks {
         precondition(workspace.irPower.action == #selector(ThermalViewController.toggleIRCamera(_:)))
         precondition(!controller.isIRRunning && workspace.irPower.title == "IR OFF · Start")
         let popups = all.compactMap { $0 as? NSPopUpButton }
+        let engine = popups.first { $0.itemTitles.contains("Standard engine") }!
+        precondition(engine.indexOfSelectedItem == 0)
+        engine.selectItem(at: 1)
+        controller.selectEngine(engine)
+        precondition(engine.indexOfSelectedItem == 0, "No profile without a camera")
         let plots = popups.first { $0.itemTitles.contains("On image") }!
         let palettes = popups.first { $0.itemTitles.contains("Ironbow") }!
         let modes = all.compactMap { $0 as? NSSegmentedControl }.first {
-            $0.segmentCount == 4 && $0.label(forSegment: 0) == "Inspection"
+            $0.segmentCount == 5 && $0.label(forSegment: 0) == "Inspection"
         }!
         let image = all.compactMap { $0 as? ThermalImageView }.first!
         let markers = all.compactMap { $0 as? NSSegmentedControl }.first {
@@ -61,13 +68,15 @@ enum WorkspaceChecks {
         image.onAddArea?(120, 60, 25, 20)
         image.onAddLine?(50, 50, 160, 130)
         precondition(table.numberOfRows == 3, "Native gestures must retain all measurement kinds")
+        EnhancementChecks.checkControls(controller)
+        BuildingChecks.checkControls(controller, modes: modes)
         precondition(palettes.numberOfItems == 6, "All six palettes must be present")
 
         for (index, position) in [ThermalViewController.ChartPosition.off, .above, .below, .inline].enumerated() {
             plots.selectItem(at: index)
             NSApp.sendAction(plots.action!, to: plots.target, from: plots)
             precondition(controller.chartPosition == position)
-            for mode in 0..<4 {
+            for mode in 0..<5 {
                 modes.selectedSegment = mode
                 NSApp.sendAction(modes.action!, to: modes.target, from: modes)
                 root.layoutSubtreeIfNeeded()
@@ -136,7 +145,7 @@ enum WorkspaceChecks {
         print("PASS: virtual camera publishes on first start and after OFF/ON.")
 
         var modeRects: [Int: NSRect] = [:]
-        for mode in 0..<4 {
+        for mode in 0..<5 {
             modes.selectedSegment = mode
             NSApp.sendAction(modes.action!, to: modes.target, from: modes)
             root.layoutSubtreeIfNeeded()
@@ -152,6 +161,26 @@ enum WorkspaceChecks {
         precondition(modeRects[3]!.width > modeRects[0]!.width + 250, "Presentation must noticeably enlarge the image")
         precondition(modeRects[0]!.height > modeRects[1]!.height + 100, "Inspection must have more image height than full capture layouts")
         precondition(modeRects[1]!.width < modeRects[0]!.width - 60, "Electronics must expand the measurement inspector")
+        modes.selectedSegment = 0
+        NSApp.sendAction(modes.action!, to: modes.target, from: modes)
+        root.layoutSubtreeIfNeeded()
+        let picture = all.compactMap { $0 as? NSButton }.first { $0.title == " Picture" }!
+        let folding = sequence(first: picture as NSView, next: \.superview).compactMap { $0 as? WorkspaceCard }.first!
+        precondition(folding.enclosingScrollView!.frame.minY < workspace.imageHost.frame.minY - 60,
+                     "The inspector must use the height beside the quick capture row")
+        // The scroller appears in this very layout pass.
+        for x in 1...8 { image.onAddSpot?(x * 20, 100) }
+        root.layoutSubtreeIfNeeded()
+        precondition(folding.frame.width <= folding.enclosingScrollView!.contentSize.width, "The scroller covers the inspector")
+        let open = folding.frame.height
+        picture.performClick(nil)
+        root.layoutSubtreeIfNeeded()
+        precondition(folding.isCollapsed && folding.frame.height < open - 40, "A folded section must give its space back")
+        picture.performClick(nil)
+        root.layoutSubtreeIfNeeded()
+        precondition(!folding.isCollapsed && folding.frame.height == open)
+        modes.selectedSegment = 3
+        NSApp.sendAction(modes.action!, to: modes.target, from: modes)
         let inspector = all.compactMap { $0 as? NSButton }.first { $0.title == "Inspector" }!
         inspector.performClick(nil)
         root.layoutSubtreeIfNeeded()
@@ -168,10 +197,13 @@ enum WorkspaceChecks {
         for size in [NSSize(width: 1380, height: 900), NSSize(width: 1100, height: 740)] {
             window.setContentSize(size)
             root.layoutSubtreeIfNeeded()
-            for card in descendants(root).compactMap({ $0 as? WorkspaceCard }) {
-                precondition(card.frame.width > 220 && card.frame.height > 70,
+            for card in descendants(root).compactMap({ $0 as? WorkspaceCard }) where !card.isHiddenOrHasHiddenAncestor {
+                if let scroll = card.enclosingScrollView {
+                    precondition(card.frame.width <= scroll.contentSize.width, "The scroller covers the inspector")
+                }
+                precondition(card.frame.width > 220 && card.frame.height > (card.isCollapsed ? 35 : 70),
                              "Collapsed native card: \(card.frame)")
-                for sibling in card.superview?.subviews ?? [] where sibling !== card && sibling is WorkspaceCard {
+                for sibling in card.superview?.subviews ?? [] where sibling !== card && sibling is WorkspaceCard && !sibling.isHidden {
                     let overlap = card.frame.intersection(sibling.frame)
                     precondition(overlap.isNull || overlap.width < 1 || overlap.height < 1,
                                  "Native cards overlap: \(card.frame) / \(sibling.frame)")

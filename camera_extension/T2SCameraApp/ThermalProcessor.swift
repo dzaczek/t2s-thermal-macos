@@ -14,6 +14,10 @@ enum ThermalProcessor {
     /// recovers real structure. Applied before both the display and the
     /// numbers so the two agree.
     static func smooth(_ raw: [UInt16], width: Int, height: Int) -> [Double] {
+        smoothSignal(raw.map(Double.init), width: width, height: height)
+    }
+
+    static func smoothSignal(_ raw: [Double], width: Int, height: Int) -> [Double] {
         let kernel: [Double] = [1, 4, 6, 4, 1]   // sums to 16
         let radius = 2
         var horizontal = [Double](repeating: 0, count: width * height)
@@ -66,12 +70,12 @@ enum ThermalProcessor {
     /// through a 5x5 blur and dead pixels are repaired. So take the real
     /// extremes.
     static func extremes(_ values: [Double]) -> Extremes {
-        guard !values.isEmpty else {
-            return Extremes(minValue: 0, maxValue: 0, minIndex: 0, maxIndex: 0)
+        guard let first = values.firstIndex(where: { $0.isFinite }) else {
+            return Extremes(minValue: .nan, maxValue: .nan, minIndex: 0, maxIndex: 0)
         }
-        var lo = values[0], hi = values[0]
-        var loIdx = 0, hiIdx = 0
-        for (i, v) in values.enumerated() {
+        var lo = values[first], hi = values[first]
+        var loIdx = first, hiIdx = first
+        for (i, v) in values.enumerated() where v.isFinite {
             if v < lo { lo = v; loIdx = i }
             if v > hi { hi = v; hiIdx = i }
         }
@@ -96,6 +100,6 @@ enum ThermalProcessor {
     static func normalize(_ values: [Double], from lo: Double, to hi: Double) -> [UInt8] {
         guard hi > lo else { return [UInt8](repeating: 128, count: values.count) }
         let scale = 255.0 / (hi - lo)
-        return values.map { UInt8(max(0, min(255, ($0 - lo) * scale))) }
+        return values.map { $0.isFinite ? UInt8(max(0, min(255, ($0 - lo) * scale))) : 0 }
     }
 }

@@ -2,7 +2,7 @@
 
 Synthetic frame metadata, not a physical accuracy certificate. Keep the actual
 Python info()/get_temp_table() as the oracle, rather than retyping the formulas.
-The Swift V2 shutter parameter is absolute; Python's is additive. Set Python's
+Swift uses FPA-relative offsets in normal range; Python's is additive. Set Python's
 offset so both evaluate the same shutter temperature. The unverified upstream
 high-range scale is intentionally replaced with each test's explicit fit.
 """
@@ -65,7 +65,9 @@ for number in range(48):
     stem = f'frame-{number}'
     raw.astype('<u2').tofile(destination / f'{stem}.raw')
     expected.astype('<f8').tofile(destination / f'{stem}.expected')
-    cases.append(dict(name=stem, shutterOffset=shutter, high=number % 2 == 1,
+    fpa = 20 - (int(raw[base + 1]) - 8617) / 37.682
+    offset = shutter - fpa if camera.range == 120 else shutter
+    cases.append(dict(name=stem, shutterOffset=offset, high=number % 2 == 1,
                       scale=camera.correction_coefficient_m,
                       bias=camera.correction_coefficient_b, userOffset=camera.userOffset))
 (destination / 'manifest.json').write_text(json.dumps(cases))

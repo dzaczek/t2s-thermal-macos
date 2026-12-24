@@ -22,8 +22,7 @@ sit on something.
 
 ## What is supported
 
-Only the latest release, currently **1.3**. Older versions get nothing; there is
-no branch to backport to. Fixes ship as a new release.
+Security fixes target the [latest published release](https://github.com/dzaczek/t2s-thermal-macos/releases/latest). There are no backport branches.
 
 ## What this software actually does
 
@@ -51,6 +50,11 @@ is running, any application on your Mac that can open a camera can see the
 thermal image.** That is how it shows up in Teams and Zoom. Quit the app, or
 turn off *Publish to Virtual Camera*, and there is nothing to see — the
 extension falls back to grey.
+
+AI enhancement runs locally using bundled models. The optional model conversion
+tools in the source tree fetch upstream files. Diagnostic snapshots can contain
+thermal imagery and device identifiers. Review them before sharing. See the
+[data guide](docs/README.md#files-and-privacy).
 
 ## In scope
 

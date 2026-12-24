@@ -4,8 +4,8 @@
 
 ## Window layout
 
-Version 1.4 uses a native AppKit workspace with four layout modes:
-**Inspection**, **Electronics**, **Analysis** and **Presentation**. Modes preserve
+The native AppKit workspace has five modes.
+**Inspection**, **Electronics**, **Analysis**, **Presentation** and **Building**. Modes preserve
 measurements, tracking, calibration, plot selection and active recording sessions.
 Inspection prioritises the sensor settings and uses a compact capture strip.
 Electronics expands the measurement inspector and capture settings. Analysis
@@ -14,11 +14,13 @@ the image; the original plot selection is preserved for the other modes.
 Presentation hides the inspector and tool strip and maximises the image area.
 **Inspector** and **Capture settings** restore those controls in one click.
 Each mode remembers those panel choices for the current session.
+Building adds the [thermal bridge tools](#thermal-bridges-in-buildings).
 
 The left strip contains the area/line drag tool, rotation and NUC. Clicking the
 image still adds a point, and Shift reverses the drag tool. The right inspector
 contains the measurement table, tracking, line analysis, emissivity, sensor
-calibration and virtual-camera controls. Scroll the inspector to reach its lower
+calibration and virtual-camera controls. Click a section's title to fold or
+unfold it; the app remembers the choice. Scroll the inspector to reach its lower
 sections when the window is small.
 
 Below the image, **Palette** exposes all six palettes and **Plots** offers
@@ -32,14 +34,14 @@ Four persistent capture sections at the bottom contain **Photo**, **Video**,
 matrices saved with time-lapse photos. The independent CSV log records measurement
 values over time. H.264 video currently contains the rendered image; full
 temperature matrices for each movie frame remain a separate planned addition.
-Version 1.5 adds beta RGB composition and motion-assisted camera alignment.
+RGB composition and motion-assisted camera alignment are available in beta.
 
 The toolbar retains quick calibration, NUC, photo and recording actions and can
 still be customised. All existing menus and shortcuts remain available.
 
 ## Switching the thermal camera on and off
 
-The top **IR ON · Stop / IR OFF · Start** button is visible in all four modes.
+The top **IR ON · Stop / IR OFF · Start** button is visible in all five modes.
 Stop releases the IR capture session, ends video, time-lapse and CSV logging,
 cancels NUC and motion alignment, and clears live images, readings and charts.
 Measurement objects, calibration and display settings are preserved. Start
@@ -55,7 +57,12 @@ Press **IR + RGB** on the left, or **Camera → Align RGB Camera… (Beta)**.
 Select an ordinary camera and press **Start RGB**. The thermal camera and this
 app's own virtual camera are excluded from the ordinary-camera list.
 
-In **Mounting orientation**, set IR to **0° / 90° / 180° / 270°** and turn RGB
+Use **Blend 50%** to see edges in both images at once. The opacity percentage
+is the thermal contribution. **Setup** controls orientation, **Flat surface**
+opens the point editor, **Hand** tracks a moving palm, **Fine tune** adjusts
+position and scale, and **Timing** controls frame pairing.
+
+In **Setup → Mounting orientation**, set IR to **0° / 90° / 180° / 270°** and turn RGB
 independently with **↺ 90° / Reset angle / ↻ 90°**. **RGB angle °** provides fine
 adjustment. IR rotation turns the thermal data and measurement objects; RGB
 rotation changes only the ordinary-camera image. The left-hand rotation tools
@@ -63,8 +70,8 @@ also turn IR only. The RGB reset button preserves translation, scale and IR
 orientation. X/Y offsets follow the displayed IR axes.
 
 Set both orientations before aligning. Changing either orientation cancels a
-pending motion match; run the match again or adjust manually afterward. In
-1.5.2 RGB no longer follows IR rotation, so recheck older alignments made with
+pending motion match; run the match again or adjust manually afterward.
+RGB no longer follows IR rotation, so recheck older alignments made with
 rotated IR. Saved RGB settings include its angle; IR orientation remains a
 session setting and starts at 0° when the app launches.
 
@@ -103,10 +110,17 @@ Composition happens before the renderer adds points, areas, line readouts and
 on-image plots, so those overlays also reach PNG, time-lapse, MOV and the virtual
 camera. Temperatures and CSV matrices still come exclusively from the IR sensor.
 
+**Thermal + RGB contours** keeps the thermal picture at full strength and draws
+only the edges of the ordinary camera's picture over it, dark on one side and
+light on the other, so labels and component outlines show on any palette. The
+slider becomes **Contour strength** in this mode. It uses the same alignment as
+Blend: align first, then switch. Automatic hand and plane matching switch back
+to Blend to show the result. Without a matching RGB frame you see plain thermal.
+
 ### Plane calibration (1.6, Beta)
 
 For electronics on a fixed stand, choose **Plane** in the main tool strip or
-**IR + RGB → Calibrate plane… (Beta)**. Both functions carry a **BETA** badge
+**IR + RGB → Flat surface → Calibrate plane… (Beta)**. Both functions carry a **BETA** badge
 in the main tool strip. Both cameras should face the same flat board.
 Set their mounting orientations and focus first. Use features at the height of
 the board, rather than a hand held above it.
@@ -130,7 +144,12 @@ the board, rather than a hand held above it.
    The same transform is previewed in the main live Blend view.
 5. Inspect agreement throughout the board. Four pairs define an exact transform;
    a near-zero residual with only four pairs is not independent validation. Extra
-   points expose inconsistent correspondences. Singular configurations, excessive
+   points expose inconsistent correspondences. With six or more pairs, the
+   editor can diagnose a rejected fit by leaving out one pair at a time.
+   If a single pair stands out, both views highlight it in orange. Check
+   its number and drag the misplaced point before previewing again.
+   All points remain in the fit until you edit or remove them.
+   Singular configurations, excessive
    errors and transforms with a pole through the image are rejected.
 6. Name the setup and **Save plane profile**. The most recent alignment is saved
    for that RGB camera. Closing the editor or **Cancel preview** restores an
@@ -155,7 +174,7 @@ For motion-assisted alignment:
 
 1. Fix both cameras in place, facing the same scene, and set their independent
    orientations. Keep the background still.
-2. Press **Auto-align with hand · 18 seconds**. For the first **2 seconds** keep
+2. Open **Hand** and press **Auto-align with hand · 18 seconds**. For the first **2 seconds** keep
    the hand out of both views so the app can capture the empty background.
 3. Show the whole hand at several positions left/right **and** above/below the
    centre. Pause for **one second** at each position to reduce the effect of
@@ -228,6 +247,51 @@ RGB time offset and tolerance. This is software pairing, not hardware-synchronis
 exposure. Unmatched/stale RGB frames fall back to the thermal image with a notice.
 RGB starts only when requested; closing the alignment panel does not stop it.
 Use **Stop RGB** to release the ordinary camera.
+
+## Choosing the temperature engine
+
+Use **Camera → Temperature Engine** or the **Sensor & temperature** panel.
+Standard is the default and keeps its existing calibration. Empirical is
+experimental. It estimates temperature for a specific material, distance,
+environment, hardware range and shutter cycle. It has no model to correct for
+a different surface finish, reflected radiation or a change of distance.
+Measurements with custom emissivity have no empirical reading.
+
+1. Let the camera warm up, then complete NUC. Stop recording, time-lapse
+   and CSV logging. Prepare large uniform targets of the same matte material.
+   Measure each surface independently. The live preview during setup can
+   still be using the previous engine.
+2. Choose **Build Five-Point Profile…**. Keep the central 9×9 pixels well
+   inside the uniform target and hold steady for at least 15 frames. Enter
+   the cold, middle and hot references in that order. Each interval must
+   span at least 6°C and 32 counts. Allow margin beyond the expected readings.
+3. Use two separate checks, one in the middle half of each temperature
+   interval. Leave at least 3°C and 16 counts to either adjacent anchor.
+   Enter the actual reference temperature even if it differs from the prompt.
+   If a check fails, investigate the setup before repeating it. Never adjust
+   the input just to pass.
+4. The three anchors determine a monotone cubic curve. Each check must agree
+   within 2°C. The camera sensor temperatures at NUC, during calibration and
+   in the current frame must fit within a 1°C span. These thresholds screen
+   for problems. They do not establish physical accuracy.
+5. Use **Camera → Temperature Engine → Verify Current Profile…** with a fresh
+   reference inside the span before and after a measurement series. A valid
+   comparison reports measured minus reference temperature without refitting.
+   An absolute error above 2°C discards the profile and restores Standard.
+   An unavailable check gives no evidence of accuracy.
+
+The profile expires on NUC, range change or camera stop. You can switch
+between engines within that session. The one- and two-reference controls
+apply to Standard only.
+
+Hatched pixels are outside the profile or have clipped input in the 5×5
+filter footprint. They are blank in CSV. Areas or lines touching them have
+no value. The centre remains available if valid. Global extrema, whole-image
+building summaries, building isotherm lines and enhanced rendering are withheld
+on partial frames. The colour scale still uses the valid range unless set
+manually. If no pixels qualify or the sensor drifts too far the whole frame
+is rejected. Raw snapshots retain the five calibration points and signed
+centre count when available. Python replay only supports Standard.
 
 ## Measurement tools
 
@@ -369,6 +433,91 @@ again to re-baseline on the scene as it is now.
 Regions smaller than 12 connected pixels are ignored, so sensor noise does not
 register as a spot.
 
+## Comparing temperatures (ΔT)
+
+The **Compare ΔT** card in the inspector shows how much warmer or colder each
+object is than a reference, for example three phases of one breaker:
+
+- Pick an **object** as the reference, or press **Save current as baseline** to
+  compare every object with its own value at that moment.
+- A point uses its average. An area or line uses its **maximum**, because an
+  average hides a small overheated spot.
+- The difference appears in the **ΔT** column, beside the object on the image
+  (`Δ+7.2`) and as `<object>_dT` in a CSV log started while comparison is on.
+- Once a difference reaches **Alarm at ±** for one second, the object turns red.
+  The alarm clears below the greater of half the limit and the limit minus 0.5°C. **Sound** adds one beep when it starts.
+
+A lost track, a removed reference or an invalid frame shows `—` and no alarm.
+The baseline is not kept between launches, and it is cleared by a NUC, a range
+change or a calibration, since those shift every reading. Changing an object's
+emissivity removes that object from the baseline.
+
+## Clearer picture
+
+**Reduce noise**, **Enhance detail** and **Auto contrast**, in **Picture** and in the
+**View** menu, change only the picture. Temperatures, markers, thresholds and
+CSV files keep using the original values.
+
+- **Reduce noise** averages parts of the scene that hold still. Changes above
+  about 1.5 °C show at once, so strong motion leaves no trail; fainter moving
+  objects can lag for a few frames.
+- **Auto contrast** gives more colours to the temperatures that fill most of the
+  picture, so one hot spot no longer flattens the rest. Equal colour steps then
+  are not equal temperature steps: the scale bar gets extra labels with the
+  exact temperatures and the image says `AUTO CONTRAST`. A scene spanning less
+  than about 2.5 °C stays linear, so noise is not stretched.
+- **Enhance detail** raises local contrast. Colours then no longer match the
+  scale bar exactly, so the image says `DETAIL ENHANCED`.
+
+**AI upscale ×2**, in the same two places, draws the picture at 512×384 with a
+neural network that runs on this Mac. The image then says `AI UPSCALED` and
+names the network. It is off by default.
+
+| Network | Live picture | Saved photo |
+|---|---|---|
+| **SPAN** | yes | yes |
+| **RLFN** | yes | yes |
+| **SwinIR-light** | no, too slow | **Save Photo** only, not time-lapse |
+
+The networks learned from ordinary photographs, so the detail they add is a
+guess. Do not use it to decide whether a small defect exists. Every reading,
+threshold and CSV still comes from the original 256×192 pixels. The first use
+takes a few seconds to load; until then the normal picture is shown. If a
+network fails, the app returns to the normal picture and says so.
+
+`tools/superres/compare.py` compares the networks with plain interpolation on
+complete Standard radiometry snapshots and matrices. See [upscaling](upscaling.md) for results and reproduction instructions.
+
+## Thermal bridges in buildings
+
+The **Building** mode looks for thermal bridges: places where a wall, ceiling or
+corner lets heat out faster than its surroundings. Its tools exist only in that
+mode, and leaving it switches them off. They assume a wall between warm and cold
+air, so they say nothing about electronics or anything else that makes heat.
+
+Look **from inside a heated room, in winter**, with at least 10 °C between
+inside and outside. Calibrate first: with 20 °C between them, a 2 °C error
+shifts fRsi by 0.1. Then enter the indoor and outdoor temperature and the indoor
+humidity. Until the needed values are there, the normal picture stays.
+
+- **Thermal bridges (fRsi)** paints orange what is below the limit.
+  fRsi = (surface − outdoor) / (indoor − outdoor): 1 is as warm as the room, 0
+  as cold as outside. The adjustable default of 0.72 is an inspection aid.
+  Choose an appropriate threshold for the building under study.
+- **Mould & condensation** paints yellow where the air at the surface reaches
+  80 % humidity and blue where water condenses.
+- **Heat loss (estimate)** shows W/m² as (indoor − surface) / 0.13, with more
+  loss drawn hotter. 0.13 m²K/W is the standard indoor surface resistance of a
+  wall. Draughts, radiators and furniture change it, so compare places rather
+  than trust the number.
+- **Isotherms** draws lines of equal temperature. They crowd together at a
+  thermal bridge. Over a wide range the spacing doubles until the lines fit; the
+  image names the spacing used.
+
+The card shows the coldest place in the selected measurement, or in the whole
+picture. Glass, bare metal and reflections give false results. Use this to find
+places to check, not as an energy audit.
+
 ## Live plot
 
 **View > Live Plot** places a temperature-vs-time chart **above** or **below** the
@@ -396,7 +545,7 @@ matrix, this one is a time series of the measurement objects.
 
 ## Level/span and alarms
 
-**View > Temperature Range > Auto** re-stretches the colour ramp to each frame. That is why a
+**View → Colour Scale → Auto** re-stretches the colour ramp to each frame. That is why a
 thermally flat scene looks like static, and why the picture flickers when
 something hot enters the frame. **Manual** pins the ramp to a fixed
 min/max in °C, which is the standard fix and makes small differences readable.
@@ -409,24 +558,32 @@ min/max in °C, which is the standard fix and makes small differences readable.
 Everything goes to **~/Pictures/T2S+ Thermal**.
 
 - **Save Photo** (⌘S) writes a PNG. With **+ CSV** ticked it also writes the
-  full 256x192 temperature matrix, which is what makes the capture radiometric
-  -- a PNG is only a picture, the CSV stays measurable afterwards.
+  temperature matrix in display orientation. It has 256 columns and 192 rows
+  at 0° or 180°, and 192 columns and 256 rows at 90° or 270°. Missing empirical
+  readings are empty cells. A PNG contains the rendered view.
 - **Record Video** (⇧⌘R) writes H.264 .mov. Frames are stamped with real
   elapsed time, so a dropped frame becomes a pause rather than speeding the
   video up.
 - **Time-lapse** saves a still every N seconds for M minutes, then stops
-  itself. It reuses the CSV setting.
+  itself. It reuses the CSV setting. [File formats and privacy](README.md#files-and-privacy) covers all outputs.
 
 ## Calibrating the native app
 
-The shutter offset is solved against one known temperature and then persisted
-to `shutter_offset.json` **in the App Group container**, so it survives
-restarts.
+These steps apply to **Standard**. For the experimental engine, follow
+[Choosing the temperature engine](#choosing-the-temperature-engine).
 
-Do not copy the Python prototype's `shutter_offset.json` over it. Both solve
-for the same physical quantity, but the value that comes out depends on the
-camera state at the moment you calibrate, so a number solved in one is not
-meaningful in the other -- calibrate the Swift app once with ⌘K instead.
+In the normal range (up to 120°C), the app estimates shutter temperature
+from the focal-plane sensor, following [thermaLab's V2 model](https://github.com/thezenox/thermaLab/blob/d807d8f/docs/cameras.md).
+The closed-shutter reference is aligned to the current frame's factory
+zero-contrast count (cal00 minus 170). Automatic NUC runs at startup and after a hardware range change. Keep the camera still facing a scene with thermal contrast.
+If the shutter transition is missed, press ⌘R to retry before measuring.
+
+Wait for the five latest centre readings to span at most 1°C within one second.
+After warm-up, press ⌘K to measure a residual correction against a known
+surface. The app saves this in the App Group's `shutter_offset.json`.
+Older normal-range offsets and two-point fits remain stored but are ignored.
+Repeat any two-point calibration. High-range calibration is stored separately.
+The Python prototype uses a different shutter model.
 
 ### Choosing references and checking the result
 
@@ -482,11 +639,29 @@ gives confidently wrong numbers. Measured on this unit, the same room read
 23.6–26.4 °C in the normal range and 77–189 °C in the high range with the
 normal-range maths applied.
 
-**Each range needs its own calibration, and its own NUC.** Both are stored per
-range and the flat-field reference is dropped automatically when you switch,
-because it is raw sensor counts and those differ between ranges by thousands.
-Carrying one across would make the image nonsense. So after switching: run
-**Recalibrate Sensor** again, then calibrate.
+**Each range needs its own calibration and NUC.** Calibration parameters
+are saved per range. The shutter reference is acquired again on every
+start and range change. Keep the camera still facing a scene with thermal
+contrast until NUC completes. The line under the NUC button in the inspector
+shows how far the sensor temperature has moved since then. From 1 °C every NUC
+button turns orange and the overlay recommends another NUC (⌘R); from 2 °C, or
+when a NUC failed, the buttons turn red. This is sensor drift, not an estimate
+of the measurement error.
+
+### Replaying a measurement offline
+
+Choose **Camera ▸ Save Radiometry Snapshot**. Finder reveals a JSON file in
+the output folder. It contains the thermal scene, raw device metadata
+(including possible serial number), shutter reference, rotation and model
+settings. It has no RGB image. Only share it if that content is appropriate.
+The snapshot also works after a rejected frame, but a missing reference or
+missing accepted centre reading prevents a full comparison.
+
+From the repository root with the Python dependencies installed, run
+`venv/bin/python camera_extension/Tests/replay.py /path/to/radiometry-….json`.
+For Standard snapshots this recomputes the centre count and temperature with the Python decoder. Empirical snapshots use a different signal and are rejected by this tool.
+Agreement checks software consistency. Compare the result separately with
+an independently measured surface temperature.
 
 ### The high range is not calibrated out of the box
 
@@ -529,92 +704,9 @@ around it does not.
 
 For anything up to about 120 °C, which is most work, stay in the normal range.
 
-## Calibration
+## A noisy picture on a nearly uniform scene
 
-**This app uses irpythermal.py's own physics-based temperature formula**
-(`get_temp_table()`), which computes absolute temperature from this specific
-unit's real factory calibration constants (`cal_00`..`cal_05`, read from the
-camera's own metadata every frame) -- not an approximation. That wasn't
-always true here: an earlier version of this app abandoned that formula
-because it produced NaN across ~3800 of its 16384 entries and wasn't even
-monotonic. Both problems traced to the same root cause, confirmed against
-the real camera:
-
-- `irpythermal.py`'s parameter setters (`set_emissivity` etc.) never call
-  the separate `save_parameters()` command (UVC `0x80FF`) needed to actually
-  commit a change, so emissivity was silently stuck at a bogus factory
-  default (`0.02` -- near-mirror reflectivity, physically implausible).
-  Calling `save_parameters()` right after fixes it (this app does so at
-  startup) -- and with a sane emissivity, the NaN count dropped to zero.
-- The remaining broken input is `camera.offset_temp_shutter`, a correction
-  hook the library already defines for its own known-bad shutter-temperature
-  reading on this V2 hardware (the library author: *"I was unable to
-  determine the logic... left that as hard coded room temperature"*). Once
-  emissivity was fixed, sweeping this value produced a clean, monotonic,
-  smoothly-varying, plausible temperature curve with a stable, tight
-  min/max spread -- the real calibration working correctly for the first
-  time in this whole investigation, not a guessed slope.
-
-- **On startup**, `offset_temp_shutter` defaults to `76.0`
-  (`DEFAULT_SHUTTER_OFFSET` in `thermal_view.py`), measured to give a
-  plausible ~20C in one test session. This gets you a believable image
-  immediately, at the cost of accuracy until you calibrate.
-- **`k`**: point the center crosshair at something of known temperature,
-  type the real value in (right there in the app window). The app solves
-  for the `offset_temp_shutter` value that makes the center read that
-  temperature (Newton's method over a few frames, since the relationship
-  isn't exactly 1:1 -- confirmed empirically), typically converging in well
-  under a second.
-- **The solved value is saved** to `shutter_offset.json` and auto-loaded on
-  every future launch as the new starting guess. Unlike a sensor-electronics
-  property, though, there's no strong guarantee this value is stable across
-  sessions (it corrects a register the library's own author couldn't fully
-  characterize) -- treat it as a good starting point that may still need a
-  quick `k` touch-up, not a guaranteed-permanent fix.
-- **`c` — hardware shutter/NUC recalibration**: the real per-pixel flat-field
-  correction, done by briefly closing the camera's physical shutter. Run this
-  if the image looks noisy/patterned, or after the camera's been running a
-  while and drifted. Uses `calibrate_hardware()` rather than
-  `irpythermal.py`'s own `camera.calibrate()` -- that function assumes the
-  shutter is fully closed after a fixed ~1.5-2s delay before capturing a
-  single frame as its reference, but shutter timing here is highly variable
-  (confirmed empirically: 0.15s-7.6s just to *reopen*), and when that
-  assumption is wrong the reference captures a still-transitioning or
-  partially-open view. Confirmed live: this produced 823 "dead pixels"
-  forming one contiguous block -- real scene content misread as sensor
-  defects, then permanently smeared into every later frame by the library's
-  own inpainting correction. `calibrate_hardware()` instead waits for the
-  raw signal to actually go uniform (low, sustained std) before trusting
-  it, and -- as a hard safety net regardless of whether that wait was
-  enough -- refuses to apply dead-pixel correction at all if the flagged
-  count is implausibly high (real defects here have never exceeded ~20
-  pixels; a run flagging more skips the correction and tells you, rather
-  than risk corrupting the image). The app waits for the shutter to
-  physically reopen before showing frames again, which can itself take a
-  few seconds for the same reason (times out after 20s with a warning
-  instead of silently giving up early).
-
-## Known limitation: sensor noise on low-contrast scenes
-
-This sensor's own per-pixel readout noise is high enough that, pointed at a
-thermally uniform scene, the auto-contrast display stretch can turn it into
-near-structureless static -- confirmed directly: a real scene became
-indistinguishable salt-and-pepper noise when the frame's real dynamic range
-was very small. A 20-frame-averaged NUC reference (vs `irpythermal.py`'s
-default single-frame reference) only reduced it ~30%, so it's not primarily
-a calibration artifact; a light 5x5 Gaussian blur before display (`smooth_
-frame()` in `thermal_view.py`) recovers real structure much more
-effectively (~50% noise reduction, confirmed) and is what every commercial
-thermal camera does for exactly this reason. Numeric readouts are computed
-from this same smoothed frame, so they stay consistent with what's on
-screen. Residual noise will still be more visible on a scene with very
-little real temperature variation -- that's the sensor's actual noise floor
-showing through, not a bug.
-- **`e` — emissivity**: sends a real, working command (confirmed above) --
-  but only the *first* emissivity change in a session reliably takes effect.
-  Changing it again was confirmed to apply on an unpredictable delay (one
-  test read back a value set by an *already-exited* earlier script), so
-  there's no reliable way to confirm success or failure for an in-session
-  change, and the app says so rather than guessing. For a value you can
-  count on, set it once at launch: `python3 thermal_view.py --emissivity
-  0.95`.
+Auto range spreads small differences across the whole palette. Set a fixed
+colour scale, repeat NUC with some contrast in view, then compare the same
+area over time. Use **Reduce Noise** for the view. Check readings with the
+temperature log. The Python prototype has [its own controls](python-prototype.md).

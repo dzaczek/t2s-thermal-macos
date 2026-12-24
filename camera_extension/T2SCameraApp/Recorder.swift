@@ -88,7 +88,7 @@ final class Recorder {
         return url
     }
 
-    private static func writeCSV(_ temps: [Double], width: Int, height: Int, to url: URL) throws {
+    static func writeCSV(_ temps: [Double], width: Int, height: Int, to url: URL) throws {
         var out = ""
         out.reserveCapacity(width * height * 7)
         for y in 0..<height {
@@ -96,7 +96,7 @@ final class Recorder {
             row.reserveCapacity(width)
             for x in 0..<width {
                 let i = y * width + x
-                row.append(i < temps.count ? String(format: "%.2f", temps[i]) : "")
+                row.append(i < temps.count && temps[i].isFinite ? String(format: "%.2f", temps[i]) : "")
             }
             out += row.joined(separator: ",")
             out += "\n"
@@ -198,7 +198,7 @@ final class Recorder {
 
     /// Saves a still every `interval` seconds for `minutes`, then stops itself.
     func startInterval(every interval: TimeInterval, forMinutes minutes: Double,
-                       frame: @escaping () -> (CGImage, [Double])?,
+                       frame: @escaping () -> (CGImage, [Double], Int, Int)?,
                        onShot: @escaping (Int) -> Void,
                        onFinish: @escaping () -> Void) {
         stopInterval()
@@ -214,10 +214,8 @@ final class Recorder {
                 onFinish()
                 return
             }
-            if let (image, temps) = frame() {
-                try? self.savePhoto(image, temperatures: temps,
-                                    width: ThermalCapture.width,
-                                    height: ThermalCapture.imageHeight)
+            if let (image, temps, width, height) = frame(),
+               (try? self.savePhoto(image, temperatures: temps, width: width, height: height)) != nil {
                 self.intervalShotsTaken += 1
                 onShot(self.intervalShotsTaken)
             }

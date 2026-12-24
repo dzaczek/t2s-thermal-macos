@@ -193,6 +193,7 @@ enum UVCControl {
         let bytes = withUnsafeBytes(of: &bits) { Array($0) }
         for (i, byte) in bytes.enumerated() {
             try send(UInt16((position + i) << 8) | UInt16(byte))
+            Thread.sleep(forTimeInterval: 0.020) // Space firmware parameter writes as in thermaLab.
         }
     }
 
@@ -201,6 +202,7 @@ enum UVCControl {
         let bytes = withUnsafeBytes(of: v) { Array($0) }
         for (i, byte) in bytes.enumerated() {
             try send(UInt16((position + i) << 8) | UInt16(byte))
+            Thread.sleep(forTimeInterval: 0.020) // Space firmware parameter writes as in thermaLab.
         }
     }
 

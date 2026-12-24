@@ -12,7 +12,7 @@ struct RGBAlignment: Codable, Equatable {
     var degrees = 0.0
     var mirrored = false
     var alpha = 0.5
-    var mode = 0 // thermal / RGB with measurements / blend
+    var mode = 0 // thermal / RGB with measurements / blend / thermal with RGB contours
     var timeOffsetMS = 0.0
     var toleranceMS = 100.0
     var plane: PlaneCalibration? = nil
@@ -33,7 +33,7 @@ struct RGBAlignment: Codable, Equatable {
     var isValid: Bool {
         [x, y, zoom, degrees, alpha, timeOffsetMS, toleranceMS].allSatisfy(\.isFinite)
             && abs(x) <= 256 && abs(y) <= 256 && Self.scaleRange.contains(zoom)
-            && abs(degrees) <= 180 && (0...1).contains(alpha) && (0...2).contains(mode)
+            && abs(degrees) <= 180 && (0...1).contains(alpha) && (0...3).contains(mode)
             && abs(timeOffsetMS) <= 500 && (10...500).contains(toleranceMS)
             && (plane?.isValid ?? true)
     }

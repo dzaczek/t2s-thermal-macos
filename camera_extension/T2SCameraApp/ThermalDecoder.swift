@@ -65,6 +65,19 @@ struct ThermalDecoder {
         var humidity: Double
         var emissivity: Double
         var distance: Double
+
+        var fpaC: Double { 20 - (Double(fpaRaw) - fpaOffset) / fpaDivisor }
+
+        // A successful USB transfer alone does not confirm a firmware commit.
+        var parameterError: String? {
+            guard abs(emissivity - 0.95) < 0.001 else {
+                return String(format: "Camera reports emissivity %.3f, expected 0.95.", emissivity)
+            }
+            guard distance == 1, abs(airTemp - 20) < 0.1, abs(reflectedTemp - 20) < 0.1 else {
+                return String(format: "Camera reports %.0f m, air %.1f°C, reflected %.1f°C. Expected 1 m and 20°C.", distance, airTemp, reflectedTemp)
+            }
+            return nil
+        }
     }
 
     /// Layout constants for the 256-wide sensor, from irpythermal's
@@ -73,7 +86,11 @@ struct ThermalDecoder {
     private static let fpaOffset = 8617.0
     private static let fpaDivisor = 37.682
     private static let cal00Offset = 170.0
-    private static let cal00FpaMultiplier = 0.0
+    /// Zero scene-to-shutter contrast in the same count space as the LUT.
+    static func shutterLevel(meta: Metadata, range: Range) -> Double {
+        meta.cal00 - (range.appliesCal00Correction ? cal00Offset : 0)
+    }
+
     private static var userArea: Int { amountPixels + 127 }
 
     private static func readU16(_ raw: [UInt16], _ index: Int) -> UInt16 {
@@ -108,20 +125,66 @@ struct ThermalDecoder {
         )
     }
 
-    /// Water vapour content from relative humidity and air temperature.
-    private static func waterVapourContent(_ h: Double, _ tAtm: Double) -> Double {
-        let h1 = 1.5587, h2 = 0.06939, h3 = -2.7816e-4, h4 = 6.8455e-7
-        return h * exp(h1 + h2 * tAtm + h3 * pow(tAtm, 2) + h4 * pow(tAtm, 3))
+    /// Complete the factory quadratic around the shutter reference.
+    /// The squared distance from its vertex varies linearly with ADC count.
+    private struct SensorResponse {
+        let referenceCount: Double
+        let squaredReference: Double
+        let slope: Double
+        let vertexKelvin: Double
+
+        init?(_ m: Metadata, range: Range, shutterOffset: Double) {
+            let fpa = m.fpaC
+            let shutter = shutterOffset + (range == .normal ? fpa : 0)
+            let vertex = -0.5 * m.cal02 / m.cal01
+            let delta = shutter - vertex
+            referenceCount = shutterLevel(meta: m, range: range)
+            squaredReference = delta * delta
+            slope = ((m.cal03 * fpa + m.cal04) * fpa + m.cal05) / m.cal01
+            vertexKelvin = zeroC + vertex
+            guard squaredReference.isFinite, slope.isFinite, vertexKelvin.isFinite else { return nil }
+        }
+
+        func apparentKelvin(at count: Int) -> Double {
+            let contrast = Double(count) - referenceCount
+            // Preserve the camera model's mirrored branch below the vertex.
+            return vertexKelvin + abs(squaredReference + contrast * slope).squareRoot()
+        }
     }
 
-    /// Atmospheric transmittance over the given distance.
-    private static func atmosphericTransmittance(_ h: Double, _ tAtm: Double, _ d: Double) -> Double {
-        let kAtm = 1.9
-        let nsqd = -sqrt(d)
-        let sqw = sqrt(waterVapourContent(h, tAtm))
-        let a1 = 0.006569, a2 = 0.01262
-        let b1 = -0.002276, b2 = -0.00667
-        return kAtm * exp(nsqd * (a1 + b1 * sqw)) + (1.0 - kAtm) * exp(nsqd * (a2 + b2 * sqw))
+    /// Radiance in units proportional to K⁴. Only the object term varies per pixel.
+    private struct OpticalPath {
+        let background: Double
+        let transmission: Double
+        let distanceCorrection: Double
+
+        init?(_ m: Metadata, emissivity: Double) {
+            let metres = min(m.distance, 20)
+            let air = m.airTemp
+            let logWater = 1.5587 + air * (0.06939 + air * (-2.7816e-4 + air * 6.8455e-7))
+            let moisture = (m.humidity * exp(logWater)).squareRoot()
+            let length = metres.squareRoot()
+            let near = exp(length * (0.002276 * moisture - 0.006569))
+            let far = exp(length * (0.00667 * moisture - 0.01262))
+            let atmosphere = 1.9 * near - 0.9 * far
+
+            transmission = emissivity * atmosphere
+            background = (1 - atmosphere) * Self.radiance(air + zeroC)
+                + atmosphere * (1 - emissivity) * Self.radiance(m.reflectedTemp + zeroC)
+            distanceCorrection = 0.0085 * metres - 0.01125
+            guard transmission.isFinite, transmission > 0, background.isFinite else { return nil }
+        }
+
+        private static func radiance(_ kelvin: Double) -> Double {
+            let squared = kelvin * kelvin
+            return squared * squared
+        }
+
+        func objectCelsius(apparentKelvin: Double) -> Double {
+            let energy = (Self.radiance(apparentKelvin) - background) / transmission
+            guard energy.isFinite, energy > 0 else { return .nan }
+            return energy.squareRoot().squareRoot() - zeroC
+        }
     }
 
     /// Lookup table mapping raw sensor count -> temperature in Celsius.
@@ -152,45 +215,14 @@ struct ThermalDecoder {
               meta.humidity >= 0, meta.humidity <= 1, meta.distance >= 0,
               meta.airTemp > -zeroC, meta.reflectedTemp > -zeroC,
               scale > 0 else { return nil }
-        let fpaTemp = 20.0 - (Double(meta.fpaRaw) - fpaOffset) / fpaDivisor
-        let ts = shutterOffset
-        let distance = min(meta.distance, 20.0)
-        let atm = atmosphericTransmittance(meta.humidity, meta.airTemp, distance)
+        guard let sensor = SensorResponse(meta, range: range, shutterOffset: shutterOffset),
+              let path = OpticalPath(meta, emissivity: emis) else { return nil }
 
-        let numeratorSub = (1.0 - emis) * atm * pow(meta.reflectedTemp + zeroC, 4)
-            + (1.0 - atm) * pow(meta.airTemp + zeroC, 4)
-        let denominator = emis * atm
-
-        let calA = meta.cal02 / (meta.cal01 + meta.cal01)
-        let calB = meta.cal02 * meta.cal02 / (meta.cal01 * meta.cal01 * 4.0)
-        let calC = meta.cal01 * pow(ts, 2) + ts * meta.cal02
-        let calD = meta.cal03 * pow(fpaTemp, 2) + meta.cal04 * fpaTemp + meta.cal05
-
-        // The high range does not take this correction at all.
-        let cal00Corr = range.appliesCal00Correction
-            ? Int(cal00Offset - fpaTemp * cal00FpaMultiplier)
-            : 0
-        let tableOffset = meta.cal00 - Double(cal00Corr > 0 ? cal00Corr : 0)
-
-        guard atm.isFinite, atm > 0, denominator.isFinite, denominator > 0,
-              [numeratorSub, calA, calB, calC, calD].allSatisfy({ $0.isFinite })
-        else { return nil }
-        // Not every possible ADC count has a temperature under the supplied
-        // emissivity/reflection settings. Keep those entries invalid; callers
-        // must check the values actually used by the frame or measurement.
-        var table = [Double](repeating: .nan, count: tableSize)
-
-        for i in 0..<tableSize {
-            var n = ((Double(i) - tableOffset) * calD + calC) / meta.cal01 + calB
-            n = sqrt(abs(n))
-            guard n.isFinite else { continue }
-            let wtot = pow(n - calA + zeroC, 4)
-            let inner = (wtot - numeratorSub) / denominator
-            guard inner.isFinite, inner > 0 else { continue }
-            var t = pow(inner, 0.25) - zeroC
-            t = t + (distance * 0.85 - 1.125) * (t - meta.airTemp) / 100.0 + meta.correction
-            table[i] = scale * t + bias + userOffset
+        // Preserve invalid counts as NaN so callers can reject individual readings.
+        return (0..<tableSize).map { count in
+            let object = path.objectCelsius(apparentKelvin: sensor.apparentKelvin(at: count))
+            let corrected = object + path.distanceCorrection * (object - meta.airTemp) + meta.correction
+            return scale * corrected + bias + userOffset
         }
-        return table
     }
 }

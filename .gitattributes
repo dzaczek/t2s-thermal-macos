@@ -1,0 +1,4 @@
+
+# Core ML protobufs and tensor weights must be byte-preserving.
+*.mlmodel binary
+*.mlpackage/**/weight.bin binary

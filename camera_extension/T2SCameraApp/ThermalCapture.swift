@@ -36,6 +36,9 @@ final class ThermalCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         get { queue.sync { frameHandler } }
         set { queue.sync { frameHandler = newValue } }
     }
+    /// Serialize calibration writes with complete frame processing.
+    func betweenFrames(_ update: () -> Void) { queue.sync(execute: update) }
+
     private(set) var frameArrivalTime: TimeInterval = 0
 
     enum CaptureError: LocalizedError {

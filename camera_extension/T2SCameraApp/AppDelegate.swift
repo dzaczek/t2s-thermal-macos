@@ -100,9 +100,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         item(camera, "Calibrate with Two References…",
              #selector(ThermalViewController.calibrateTwoPoint(_:)), "K")
         item(camera, "Recalibrate Sensor (NUC)", #selector(ThermalViewController.runNUC(_:)), "r")
+        item(camera, "Save Radiometry Snapshot", #selector(ThermalViewController.saveRadiometry(_:)))
         item(camera, "Reset Calibration for This Range",
              #selector(ThermalViewController.resetCalibration(_:)))
         camera.addItem(.separator())
+
+        let engine = NSMenu(title: "Temperature Engine")
+        item(engine, "Standard", #selector(ThermalViewController.selectEngine(_:)))
+        item(engine, "Empirical (Experimental)", #selector(ThermalViewController.selectEngine(_:)), "", tag: 1)
+        engine.addItem(.separator())
+        item(engine, "Build Five-Point Profile…", #selector(ThermalViewController.buildProfile(_:)))
+        item(engine, "Verify Current Profile…", #selector(ThermalViewController.verifyProfile(_:)))
+        let engineItem = NSMenuItem(title: engine.title, action: nil, keyEquivalent: "")
+        engineItem.submenu = engine
+        camera.addItem(engineItem)
 
         let measRange = NSMenu(title: "Measurement Range")
         item(measRange, "Normal (−20 to 120 °C)",
@@ -175,6 +186,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(.separator())
         item(viewMenu, "Highlight New Hot / Cold Spots",
              #selector(ThermalViewController.toggleChangeDetection(_:)))
+        item(viewMenu, "Reduce Noise", #selector(ThermalViewController.toggleNoiseReduction(_:)))
+        item(viewMenu, "Enhance Detail", #selector(ThermalViewController.toggleDetail(_:)))
+        item(viewMenu, "Auto Contrast", #selector(ThermalViewController.toggleAutoContrast(_:)))
+        let upscale = NSMenu(title: "AI Upscale ×2")
+        for network in SuperResolution.Network.allCases {
+            item(upscale, network.menuTitle, #selector(ThermalViewController.selectUpscaling(_:)), tag: network.rawValue)
+        }
+        let upscaleItem = NSMenuItem(title: "AI Upscale ×2", action: nil, keyEquivalent: "")
+        upscaleItem.submenu = upscale
+        viewMenu.addItem(upscaleItem)
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 

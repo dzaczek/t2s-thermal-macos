@@ -24,10 +24,13 @@ enum CalibrationChecks {
     }
 
     static func main() throws {
+        try EmpiricalChecks.run()
         try RadiometryChecks.run(fixtures: URL(fileURLWithPath: CommandLine.arguments[1]))
         checkInvalidData()
         checkProcessing()
+        try checkSnapshots(URL(fileURLWithPath: CommandLine.arguments[1]))
         for range in [ThermalDecoder.Range.normal, .high] {
+            let offset = range == .normal ? 16.0 : 36.0
             let cal00 = range == .normal ? 8170.0 : 8000.0
             let cold = Calibration.Sample(raw: 8000, meta: metadata(cal00: cal00))
             // The sensor's count baseline moves by 1000 between references.
@@ -36,44 +39,44 @@ enum CalibrationChecks {
             // sqrt(raw - tableOffset + 36²), followed by the distance correction.
             let coldModel = 36.0 * 0.98875 + 0.225
             let hotModel = 60.0 * 0.98875 + 0.225
-            close(cold.modelTemperature(shutterOffset: 36, range: range)!, coldModel, "cold model")
-            close(hot.modelTemperature(shutterOffset: 36, range: range)!, hotModel, "hot model")
+            close(cold.modelTemperature(shutterOffset: offset, range: range)!, coldModel, "cold model")
+            close(hot.modelTemperature(shutterOffset: offset, range: range)!, hotModel, "hot model")
             let fit = Calibration.twoPointFit(cold: cold, coldTemp: 36, hot: hot, hotTemp: 90,
-                                              shutterOffset: 36, range: range)!
+                                              shutterOffset: offset, range: range)!
             close(fit.scale * coldModel + fit.bias, 36, "cold reference")
             close(fit.scale * hotModel + fit.bias, 90, "hot reference after metadata change")
             let room = Calibration.Sample(raw: 7028, meta: cold.meta)
-            close(fit.scale * room.modelTemperature(shutterOffset: 36, range: range)! + fit.bias,
+            close(fit.scale * room.modelTemperature(shutterOffset: offset, range: range)! + fit.bias,
                   -4.5, "unsuitable references can extrapolate below zero")
 
             // Identical raw counts can still represent different temperatures
             // when the baseline changes. Do not reject them before decoding.
             let sameRawHot = Calibration.Sample(raw: cold.raw, meta: metadata(cal00: cal00 - 2304))
             let sameRawFit = Calibration.twoPointFit(cold: cold, coldTemp: 36,
-                hot: sameRawHot, hotTemp: 90, shutterOffset: 36, range: range)!
+                hot: sameRawHot, hotTemp: 90, shutterOffset: offset, range: range)!
             close(sameRawFit.scale, fit.scale, "equal raw counts with different metadata")
 
             // Reproduce the old path: both raw values decoded with cold metadata.
             let staleHot = Calibration.Sample(raw: hot.raw, meta: cold.meta)
             let staleFit = Calibration.twoPointFit(cold: cold, coldTemp: 36,
-                hot: staleHot, hotTemp: 90, shutterOffset: 36, range: range)!
+                hot: staleHot, hotTemp: 90, shutterOffset: offset, range: range)!
             precondition(abs(staleFit.scale * hotModel + staleFit.bias - 90) > 5,
                          "Fixture must expose the old stale-metadata error")
 
             // Recalibration uses the base model, without compounding an old fit.
             let identity = Calibration.twoPointFit(cold: cold, coldTemp: coldModel,
-                hot: hot, hotTemp: hotModel, shutterOffset: 36, range: range)!
+                hot: hot, hotTemp: hotModel, shutterOffset: offset, range: range)!
             close(identity.scale, 1, "identity scale")
             close(identity.bias, 0, "identity bias")
 
             precondition(Calibration.twoPointFit(cold: cold, coldTemp: 36, hot: cold,
-                hotTemp: 90, shutterOffset: 36, range: range) == nil)
+                hotTemp: 90, shutterOffset: offset, range: range) == nil)
             precondition(Calibration.twoPointFit(cold: hot, coldTemp: 36, hot: cold,
-                hotTemp: 90, shutterOffset: 36, range: range) == nil)
+                hotTemp: 90, shutterOffset: offset, range: range) == nil)
             precondition(Calibration.twoPointFit(cold: cold, coldTemp: 36, hot: hot,
-                hotTemp: 39, shutterOffset: 36, range: range) == nil)
+                hotTemp: 39, shutterOffset: offset, range: range) == nil)
             precondition(Calibration.twoPointFit(cold: cold, coldTemp: .nan, hot: hot,
-                hotTemp: 90, shutterOffset: 36, range: range) == nil)
+                hotTemp: 90, shutterOffset: offset, range: range) == nil)
 
             let solved = Calibration.solveShutterOffset(startingAt: 30, knownTemp: 90,
                 centerRaw: hot.raw, meta: hot.meta, range: range,
@@ -125,14 +128,72 @@ enum CalibrationChecks {
         print("Invalid metadata, radiance and measurement checks passed.")
     }
 
+    static func checkSnapshots(_ folder: URL) throws {
+        let n = 256 * 192
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        for turn in ImageRotation.allCases {
+            let camera = Calibration()
+            camera.range = turn.rawValue % 2 == 0 ? .normal : .high
+            let bytes = try Data(contentsOf: folder.appendingPathComponent("frame-\(turn.rawValue).raw"))
+            var raw = bytes.withUnsafeBytes { Array($0.bindMemory(to: UInt16.self)) }
+            var reference = (0..<n).map { UInt16(8000 + $0 % 16) }
+            reference[96 * 256 + 128] = 0
+            for i in 0..<n { raw[i] = reference[i] + UInt16(150 + i % 23) }
+            _ = camera.buildReference(from: [reference])
+            let meta = ThermalDecoder.metadata(from: raw)
+            var values = camera.applyCorrection(raw, meta: meta)
+            camera.repairDeadPixels(&values)
+            let smooth = ThermalProcessor.smooth(values.map { UInt16($0.rounded()) }, width: 256, height: 192)
+            let (w,h) = turn.size(width: 256, height: 192)
+            let count = turn.apply(smooth, width: 256, height: 192)[h/2*w+w/2]
+            var frame = RadiometrySnapshot(raw: raw, calibration: camera, rotation: turn.rawValue)
+            frame.centreCount = count
+            frame.centreC = Calibration.Sample(raw: count, meta: meta)
+                .modelTemperature(shutterOffset: frame.shutterOffset, range: camera.range)
+            precondition(frame.centreC != nil)
+            try encoder.encode(frame).write(to: folder.appendingPathComponent("snapshot-\(turn.rawValue).json"))
+        }
+    }
+
     static func checkProcessing() {
         let w = ThermalCapture.width, h = ThermalCapture.imageHeight
         let calibration = Calibration()
         let reference = (0..<(w * h)).map { UInt16(8000 + $0 % 8) }
         _ = calibration.buildReference(from: [reference, reference])
-        let corrected = calibration.applyCorrection(reference.map { $0 + 2000 })
-        precondition(corrected.allSatisfy { abs($0 - 10003.5) < 1e-7 },
-                     "NUC must remove pixel offsets without destroying the mean signal")
+        let stripes = reference.map { $0 + ($0 % 2) * 500 }
+        close(Calibration.sceneChange(stripes, stripes.map { $0 + 50 }), 0, "fixed stripes")
+        let scene = stripes.enumerated().map { $0.offset < w*h/2 ? $0.element + 40 : $0.element }
+        close(Calibration.sceneChange(stripes, scene), 20, "scene transition")
+        var window = Calibration.Window()
+        for i in [3, 0, 4, 2, 1] {
+            window.append(.init(raw: Double(i), meta: metadata(cal00: Double(i + 8000))),
+                          temperature: 20 + Double(i)/10, time: 0)
+        }
+        precondition(window.stable?.meta.cal00 == 8002 && window.stable?.raw == 2)
+        window.append(.init(raw: 1, meta: metadata(cal00: 8000)), temperature: 42, time: 0.1)
+        precondition(window.stable == nil)
+        var sequence = ShutterSequence()
+        sequence.observe(scene, at: 0)
+        sequence.didCloseCommand(at: 0)
+        for _ in 0..<20 { sequence.observe(scene, at: 1) }
+        precondition(sequence.samples.isEmpty, "static open scene is not a shutter")
+        for _ in 0..<20 { sequence.observe(stripes, at: 2) }
+        precondition(sequence.full)
+        sequence.release()
+        for _ in 0..<20 { sequence.observe(stripes, at: 9.6) }
+        precondition(!sequence.reopened)
+        for _ in 0..<3 { sequence.observe(scene, at: 10) }
+        precondition(sequence.reopened)
+        var params = metadata(cal00: 8170)
+        params.emissivity = 0.95
+        params.distance = 1
+        precondition(params.parameterError == nil)
+        params.emissivity = 0.02
+        precondition(params.parameterError != nil)
+        let corrected = calibration.applyCorrection(reference.map { $0 + 2000 }, meta: metadata(cal00: 9170))
+        precondition(corrected.allSatisfy { abs($0 - 11000) < 1e-7 },
+                     "NUC must remove pixel offsets and use the current model level")
         _ = calibration.buildReference(from: [[1]])
         close(calibration.referenceMean, 8003.5, "truncated NUC sample preserves prior reference")
 

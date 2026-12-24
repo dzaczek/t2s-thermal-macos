@@ -13,89 +13,77 @@
 | macOS | 14.0 or later (the camera extension needs `.external` device support) |
 | Mac | Apple Silicon and Intel; developed and tested on Apple Silicon |
 
-Other cameras in this family (P2 Pro, T2L, 384×288 models) are **not**
-supported as-is: the decoder's layout constants are specific to the 256-wide
-sensor. The radiometry itself comes from
-[IR-Py-Thermal](https://github.com/diminDDL/IR-Py-Thermal), which covers more
-of the family, so porting is mostly a matter of the constants.
-
-Any T2S+ unit should work, but **each camera needs its own one-point
-calibration** — see
-[Using a different unit](#using-a-different-unit-of-the-same-camera).
+Other cameras and hardware revisions need independent validation. The parser
+assumes this resolution and metadata layout. Calibrate each unit separately.
 
 ## From raw counts to temperature
 
-The Swift decoder is checked against the vendored Python implementation with
-synthetic frames. See [algorithm validation](algorithm-validation.md) for the
-test coverage, measured numerical differences and physical accuracy limits.
+```mermaid
+flowchart TD
+    A[USB control via IOKit] --> B[AVFoundation yuvs capture]
+    B --> C[Validate image and metadata]
+    C --> D[Shutter reference and defect correction]
+    D --> E[Standard count lookup]
+    D --> F[Empirical signed signal curve]
+    E --> G[Temperature grid and validity]
+    F --> G
+    G --> H[Measurements, alerts, CSV and history]
+    G --> I[Display enhancement and palette]
+    I --> J[Renderer and overlay]
+    H --> J
+    K[Optional RGB stream] --> J
+    J --> L[Window, PNG, H.264 and virtual camera]
+```
 
-The camera is a UVC device, but it does not behave like a webcam.
+1. **Capture.** `ThermalCapture` requests native YUY2 buffers, checks the
+   dimensions, pixel format and row stride, and copies the words row by row.
+   The first 49,152 words hold 14-bit counts. Four trailing rows hold device
+   parameters. The Swift app uses AVFoundation directly. Only the
+   [Python prototype](python-prototype.md) uses FFmpeg and uvc-util.
+2. **Control.** `UVCControl` addresses the UVC Zoom Absolute selector on
+   camera terminal 1. Raw mode uses `0x8004`, normal and high ranges use
+   `0x8020` and `0x8021`, and `0x8000` closes the shutter. The app sends
+   the parameter commit command `0x80FF` and checks reported emissivity,
+   distance and air/reflected temperatures in later frames.
+3. **NUC.** `ShutterSequence` compares changes in 16×16 tile means with
+   the open scene. It collects up to 15 stable closed frames and requires at
+   least five and a confirmed reopening. `Calibration` averages the reference.
+   The low-tail defect heuristic is capped at 50 flagged pixels to avoid
+   inpainting large regions after a bad shutter transition. Flagged pixels
+   are candidates for correction. Their count can change between NUC cycles.
+4. **Standard.** The normal-range shutter estimate follows focal plane array
+   (FPA) temperature plus the saved correction. A corrected count is the raw
+   value minus its shutter reference plus `cal00 − 170`. High range uses the
+   reference mean as pedestal and a separate absolute shutter estimate.
+   Counts are rounded, bounded to 14 bits and smoothed with a separable 5×5
+   kernel. `ThermalDecoder` builds a 16,384-entry table using the unit's
+   coefficients, transmittance, emissivity, reflected radiation and distance
+   correction. The model derives from
+   [IR-Py-Thermal](https://github.com/diminDDL/IR-Py-Thermal). A distinct
+   emissivity needs its own lookup. Invalid object overrides produce no
+   reading. A failed main lookup suppresses the entire frame.
+5. **Empirical.** The raw input and shutter reference yield signed fractional
+   differences without the Standard pedestal or table. A monotone cubic
+   converts the filtered signal within three measured anchors. Two withheld
+   targets check the fit. Saturation or an out-of-span signal can invalidate
+   part of a frame. See [profile limits](using.md#choosing-the-temperature-engine).
+6. **Measurement and display.** Rotation applies to the sensor grid. Spot,
+   area and line statistics, ΔT, tracking and CSV use the measured grid.
+   Colour scaling, optional smoothing, [neural enlargement](upscaling.md)
+   and RGB composition affect presentation. Inline plots are embedded
+   in the render. Docked charts are separate window panels.
 
-**1. It streams raw sensor counts, not a picture.** Put into raw mode, each
-frame is 256×196 of 14-bit ADC values smuggled through a YUY2 container: 192
-rows of image plus 4 rows of metadata. The metadata carries the unit's factory
-calibration constants (`cal00`..`cal05`), the focal-plane-array and shutter
-readings, and the current emissivity / distance / humidity settings.
+## Changing the processing pipeline
 
-**2. Temperature comes from a physics model, not a lookup.** Those constants
-feed a radiometric model — Planck-style radiance inversion with atmospheric
-transmittance — which is evaluated once per frame into a 16384-entry table
-mapping raw count to °C. Every pixel is then a table lookup. The model is
-ported from [IR-Py-Thermal](https://github.com/diminDDL/IR-Py-Thermal), which
-reverse-engineered it for this camera family.
+The capture queue serialises frame handling. Replacing `onFrame` drains the
+previous handler. Use `betweenFrames` for synchronous calibration changes from
+outside that queue. The controller checks a generation ID before delivering
+queued updates to AppKit. Frame snapshots cross queues under `frameLock`.
+A range or engine change must invalidate incompatible references, histories
+and baselines. Keep invalid measurements out of alarms and CSV values.
 
-Two things had to be solved on top of it:
-
-- The parameters must be **committed to the camera** with a save command, or
-  they sit at a bogus factory default (emissivity 0.02) and the whole table
-  comes out `NaN`.
-- This hardware revision's **shutter-temperature register is unusable**, and
-  upstream gave up on it. The app treats it as one unknown and solves for it
-  by Newton's method against a single known temperature — that is what ⌘K
-  does, and the result is persisted.
-
-**3. Control goes over a UVC register back door.** The firmware reuses the
-standard "Zoom, Absolute" control as a general register-poke channel. libusb
-cannot claim the interface on macOS (the system UVC driver owns it), so
-control writes go through IOKit directly.
-
-**4. The virtual camera is a CoreMediaIO system extension.** The app renders
-one frame and publishes it into a shared App Group container; the extension,
-which macOS runs as a separate process, reads that and serves it as a capture
-device. One render feeds the window, the virtual camera and the recorder, so
-a call participant sees exactly what is in the window.
-
-## Why this isn't a simple `cv2.VideoCapture` app
-
-Two things about this specific camera don't work the normal way on macOS:
-
-1. **`cv2.VideoCapture` cannot open this camera at all** -- it raises
-   `VIDEOIO(AVFOUNDATION): raised unknown C++ exception!` on open, every time,
-   with every OpenCV version tried. This matches a confirmed, unresolved
-   upstream bug (`opencv/opencv#22912`) where someone else hit the identical
-   crash with their own USB thermal camera. `ffmpeg`'s AVFoundation input
-   opens it fine, so this app captures frames via an `ffmpeg` subprocess
-   instead.
-
-2. **The camera's calibration/mode commands go over the UVC "Zoom, Absolute"
-   control** (confirmed by decoding its USB descriptor: Camera Terminal ID 1
-   declares that control, selector `0x0B`). On Linux, `cv2.CAP_PROP_ZOOM`
-   reaches it directly. On this Mac, `pyusb`/`libusb` can *read* the
-   descriptor but cannot *claim the interface* to send it (`errno 13:
-   insufficient permissions` -- a known libusb-on-macOS/UVC limitation, root
-   included). The vendored `uvc-util` (`vendor/uvc-util/`, pure IOKit, MIT)
-   sends the same control successfully instead.
-
-`t2s_capture.py` is a small shim presenting just enough of a
-`cv2.VideoCapture`-like interface (`.read()`, `.set()`, `.get()`,
-`.release()`) backed by those two, so `irpythermal.py` (the capture/decode
-library, see Credits) runs completely unmodified on top of it.
-
-This was verified against the live camera: after switching to raw sensor
-mode through this path, the captured pixel values land exactly in the range
-the camera's own embedded metadata reports as min/max -- i.e. the frame
-layout, the control command, and the decode math all check out against real
-hardware, not just in theory.
+See [validation](algorithm-validation.md) for regression tests and physical
+limits, and the [developer guide](building.md) for signing and packaging.
 
 ### Virtual camera
 
@@ -141,7 +129,7 @@ frames arriving and 25.2 processed, so nothing is dropped.
 
 ### Using a different unit of the same camera
 
-Mostly yes, with one thing you must redo per camera.
+Recalibrate when switching cameras. Standard stores settings per range without a serial number key.
 
 **Portable, because it comes from the camera itself:** the factory calibration
 constants `cal00..cal05`, the FPA and shutter readings, emissivity and the
@@ -153,7 +141,7 @@ rebuilt per unit by **Recalibrate Sensor**.
 unusable shutter-temperature register and is solved against a known
 temperature, so its value belongs to the unit (and to the conditions) it was
 solved on. Copying it to another camera gives confidently wrong readings.
-Delete it and press ⌘K on the new camera instead.
+Use **Camera → Reset Calibration for This Range** and recalibrate for each range you use.
 
 **Device matching** no longer depends on the name. The app looks for USB
 `VendorID_5396 ProductID_1` (0x1514:0x0001), falling back to any device
@@ -176,6 +164,14 @@ reasoning from where each value comes from, not from two cameras side by side.
   `ThermalDecoder` (metadata + temperature table), `UVCControl` (IOKit register
   writes), `Palettes`, `ThermalProcessor`, `ThermalRenderer`, `Calibration`,
   `VirtualCameraFeed`, `ThermalViewController`, `ExtensionInstaller`
+- `EmpiricalRadiometry.swift` holds profile validation and conversion.
+  `Measurements.swift`, `ObjectTracker.swift`, `TemperatureComparison.swift`
+  and `BuildingAnalysis.swift` consume measurement data.
+- `VisibleCamera.swift`, `RGBAlignmentPanel.swift`, `PlaneAlignment.swift`
+  and `ContourOverlay.swift` handle optional second-camera composition.
+- `DisplayEnhancer.swift`, `SuperResolution.swift` and `Models/` handle
+  display-only processing. `Recorder.swift` owns the output formats.
+- `Tests/` contains standalone regression runners and snapshot replay.
 - `T2SCameraExtension/` -- the CoreMediaIO camera extension that publishes the
   virtual camera
 - `project.yml` / `build.sh` -- xcodegen project and one-shot build + install

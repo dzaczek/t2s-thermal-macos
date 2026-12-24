@@ -9,13 +9,17 @@ python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`ffmpeg` must be installed (`brew install ffmpeg`) -- everything else needed
-(`vendor/uvc-util/build/uvc-util`) is already built and included. If it
-doesn't run on your Mac (wrong CPU architecture), rebuild it with:
+The native viewer needs none of these Python dependencies. The prototype
+uses FFmpeg for capture and a small command-line utility for USB control.
+Build it from the included Objective-C sources with Xcode Command Line Tools.
+
+```bash
+brew install ffmpeg
+mkdir -p vendor/uvc-util/build
+bash vendor/uvc-util/build.sh
 ```
-vendor/uvc-util/build.sh
-```
-(needs Xcode Command Line Tools' `clang`, not full Xcode).
+
+Quit the native viewer or stop IR before starting the prototype.
 
 ## Run
 
@@ -58,3 +62,13 @@ The max temperature (red marker), min temperature (blue marker, both robust
 to single dead/noisy pixels -- see Calibration) and center spot (white
 marker) are always shown, plus a color scale bar on the right edge labeled
 with the current frame's min/max.
+
+## Calibration
+
+The prototype starts from its own shutter offset, initially 76, and stores
+corrections in a local `shutter_offset.json`. Use **k** with an independently
+measured uniform target. **c** acquires a new flat-field reference.
+The **e** command may take effect late. For repeatability set emissivity at
+startup, for example `python3 thermal_view.py --emissivity 0.95`. These
+settings are separate from the native app's App Group. Use the
+[native calibration procedure](using.md#calibrating-the-native-app) in Swift.

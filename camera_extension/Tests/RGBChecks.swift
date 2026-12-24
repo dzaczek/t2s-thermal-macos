@@ -66,7 +66,11 @@ enum RGBChecks {
         precondition(MotionAlignment.fit(stationary, base: RGBAlignment()) == nil)
         let line = (0..<30).map { i in MotionAlignment.Observation(rgb: .init(x: 40 + i * 4, y: 50), thermal: .init(x: 50 + i * 4, y: 70)) }
         precondition(MotionAlignment.fit(line, base: RGBAlignment()) == nil)
-        let wrong = (0..<60).map { i in MotionAlignment.Observation(rgb: .init(x: i * 29 % 250, y: i * 13 % 180), thermal: .init(x: i * i * 17 % 250, y: i * i * 11 % 180)) }
+        let wrong = (0..<60).map { (i: Int) -> MotionAlignment.Observation in
+            let rgb = CGPoint(x: i * 29 % 250, y: i * 13 % 180)
+            let thermal = CGPoint(x: i * i * 17 % 250, y: i * i * 11 % 180)
+            return MotionAlignment.Observation(rgb: rgb, thermal: thermal)
+        }
         precondition(MotionAlignment.fit(wrong, base: RGBAlignment()) == nil)
         let flat = [Double](repeating: 0, count: 64 * 48)
         precondition(MotionAlignment.motionCentre(current: flat, previous: flat, threshold: 0.5) == nil)
@@ -233,6 +237,24 @@ enum RGBChecks {
         let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/t2s-rgb-alignment-panel.png"))
+        let tabs = controls.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 5 }!
+        let save = controls.compactMap { $0 as? NSButton }.first { $0.title == "Save for this camera" }!
+        for index in 0..<tabs.segmentCount {
+            tabs.selectedSegment = index
+            NSApp.sendAction(tabs.action!, to: tabs.target, from: tabs)
+            view.layoutSubtreeIfNeeded()
+            let frame = save.convert(save.bounds, to: view)
+            precondition(!save.isHiddenOrHasHiddenAncestor && frame.width > 0)
+            if index == 0 { precondition(view.bounds.intersects(frame), "Save must be visible on Setup") }
+            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: image)
+            try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/t2s-rgb-page-\(index).png"))
+        }
+        let precise = camera.alignment
+        click("Blend 50%")
+        precondition(camera.alignment.zoom == precise.zoom && camera.alignment.degrees == precise.degrees
+                     && camera.alignment.x == precise.x && camera.alignment.y == precise.y)
+        precondition(camera.alignment.mode == 2 && camera.alignment.alpha == 0.5)
         panel.close()
         print("PASS: sub-degree angle, 10–1000% RGB scale, subpixel nudges, fine-value precision and different-scale motion fits.")
         print("PASS: independent IR/RGB orientation controls, all 16 rendering combinations, rotated motion fitting and alignment persistence.")

@@ -3,6 +3,14 @@ import AVFoundation
 
 /// A non-modal panel: the real combined image stays visible while it is aligned.
 final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
+    private let sections = NSSegmentedControl(labels: ["Setup", "Flat surface", "Hand", "Fine tune", "Timing"],
+                                              trackingMode: .selectOne, target: nil, action: nil)
+    private var pages: [NSStackView] = []
+    private var pageHeights: [NSLayoutConstraint] = []
+    private let opacityValue = NSTextField(labelWithString: "50%")
+    private let opacityLabel = NSTextField(labelWithString: "Thermal opacity")
+    private let feedback = NSTextField(wrappingLabelWithString: "")
+    private var displayedNumbers: [String: (text: String, value: Double)] = [:]
     private let camera: VisibleCamera
     private let irRotation: () -> ImageRotation
     private let setIRRotation: ((ImageRotation) -> Void)?
@@ -36,7 +44,7 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
         self.camera = camera
         self.irRotation = irRotation
         self.setIRRotation = setIRRotation
-        let height = min(800, (NSScreen.main?.visibleFrame.height ?? 900) - 90)
+        let height = min(740, (NSScreen.main?.visibleFrame.height ?? 900) - 90)
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 510, height: height),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "IR + RGB (Beta) — alignment"
@@ -66,6 +74,7 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
                                                         alignment.mirrored ? " · mirror" : "")
             self.irDetectionReason.stringValue = diagnostic.irReason
             self.rgbDetectionReason.stringValue = diagnostic.rgbReason
+            self.resizePage()
         }
         window.center()
     }
@@ -76,7 +85,7 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
     private func build() {
         func label(_ value: String) -> NSTextField {
             let field = NSTextField(wrappingLabelWithString: value)
-            field.font = .systemFont(ofSize: 11)
+            field.font = .systemFont(ofSize: 12)
             field.textColor = .secondaryLabelColor
             return field
         }
@@ -101,13 +110,14 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
         }
         devicePicker.target = self
         devicePicker.action = #selector(selectDevice(_:))
-        modePicker.addItems(withTitles: ["Thermal only", "RGB + temperature markers", "Blend IR + RGB"])
+        modePicker.addItems(withTitles: ["Thermal only", "RGB + temperature markers", "Blend IR + RGB", "Thermal + RGB contours"])
         modePicker.target = self
         modePicker.action = #selector(apply(_:))
         alpha.target = self
         alpha.action = #selector(apply(_:))
         alpha.isContinuous = true
-        alpha.setAccessibilityLabel("Thermal image opacity")
+        opacityLabel.font = .systemFont(ofSize: 12)
+        opacityLabel.textColor = .secondaryLabelColor
         mirror.target = self
         mirror.action = #selector(apply(_:))
         centredZoom.state = .on
@@ -146,35 +156,46 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
         }
         let diagnostics = NativeWorkspace.stack([irDiagnostic, rgbDiagnostic])
         diagnostics.distribution = .fillEqually
-        let root = NativeWorkspace.stack([
-            label("1 · Select the ordinary camera"),
-            devicePicker,
-            NativeWorkspace.stack([button("Refresh cameras", #selector(refreshDevices(_:))),
-                                   button("Start RGB", #selector(start(_:))), button("Stop RGB", #selector(stop(_:)))]),
-            status,
-            label("2 · Mounting orientation — independent cameras"),
-            NativeWorkspace.stack([label("IR"), irOrientation]),
+        func heading(_ title: String) -> NSTextField {
+            let field = NSTextField(labelWithString: title)
+            field.font = .systemFont(ofSize: 15, weight: .semibold)
+            return field
+        }
+        func page(_ children: [NSView]) -> NSStackView {
+            let stack = NativeWorkspace.stack(children, vertical: true)
+            stack.spacing = 10
+            for child in children { child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+            return stack
+        }
+        let setup = page([
+            heading("Mounting orientation"),
+            NativeWorkspace.stack([label("Thermal"), irOrientation]),
             NativeWorkspace.stack([label("RGB"), button("↺ 90°", #selector(rotateRGBLeft(_:))),
                 button("Reset angle", #selector(resetRGBRotation(_:))), button("↻ 90°", #selector(rotateRGBRight(_:)))]),
-            label("IR turns its image and temperature markers. RGB turns only its own image. Set both orientations before matching; check alignment again after changing either."),
-            label("3 · Choose the combined view"), modePicker,
-            NativeWorkspace.stack([label("Thermal opacity"), alpha]),
-            label("4 · Plane calibration (Beta) · electronics on a fixed stand"),
+            mirror,
+            heading("Choose a calibration method"),
+            label("Use Flat surface for a fixed bench or circuit board. Use Hand for a quick match at your working distance. Fine tune adjusts individual edges."),
+            button("Match a flat surface…", #selector(showPlaneCalibration(_:))),
+            button("Set up hand alignment", #selector(showHand(_:)))])
+        let board = page([
+            heading("Match a flat surface"),
+            label("Keep both cameras fixed. Choose a board with corners visible in both views. Objects above the board may still appear shifted."),
             button("Calibrate plane… (Beta)", #selector(showPlaneCalibration(_:))),
-            planeStatus,
-            button("Use hand / scale alignment", #selector(disablePlane(_:))),
-            label("Alternative · align a warm object at your working distance"),
+            planeStatus, button("Use hand / scale alignment", #selector(disablePlane(_:)))])
+        let hand = page([
+            heading("Match a moving hand"),
+            label("Leave both views empty for 2 seconds. Then hold your palm left, right, above and below centre. Pause a second at each position and keep the distance fixed."),
             button("Auto-align with hand · 18 seconds", #selector(startMotion(_:))),
-            label("First 2 s: leave both views empty. Then show one whole hand at several positions: left, right, above and below centre. Pause for 1 s at each, keeping distance and pose steady. Both cyan dots should stay on the same palm location. A reliable result is applied automatically; finish with fine +/− adjustments."),
-            motionStatus,
-            button("Copy calibration diagnostics", #selector(copyCalibrationReport(_:))),
-            diagnostics,
-            label("RGB recognises the wrist and finger bases locally with Apple Vision. IR follows the current warm palm on a cooler background; old cold silhouettes are ignored. Green = selected palm, cyan = centre, red = rejected. Check that both cyan dots track the same part of your palm."),
+            motionStatus, diagnostics,
+            label("Check that the cyan dots follow the same part of your palm. A reliable match is applied automatically."),
             NativeWorkspace.stack([previewButton, acceptButton, button("Cancel", #selector(cancelMotion(_:)))]),
+            button("Copy calibration diagnostics", #selector(copyCalibrationReport(_:)))])
+        let manual = page([
+            heading("Adjust RGB over the thermal image"),
             NativeWorkspace.stack([number("x", "X · IR pixels", "0"), number("y", "Y · IR pixels", "0")]),
             NativeWorkspace.stack([number("zoom", "RGB scale %", "100"), number("angle", "RGB angle °", "0")]),
             centredZoom,
-            label("Crop / position · RGB is clipped to the IR frame after scaling and shifting. For a uniform edge offset, move RGB with the arrows; use scale when the mismatch grows across the image."),
+            label("Move RGB if all edges are offset. Adjust scale if the gap grows towards the corners."),
             NativeWorkspace.stack([button("← 1 px", #selector(panRGBLeft(_:))), button("↑ 1 px", #selector(panRGBUp(_:))),
                                    button("↓ 1 px", #selector(panRGBDown(_:))), button("→ 1 px", #selector(panRGBRight(_:)))]),
             label("Fine correction · RGB only"),
@@ -182,16 +203,44 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
                                    button("Y −0.25", #selector(nudgeUp(_:))), button("Y +0.25", #selector(nudgeDown(_:)))]),
             NativeWorkspace.stack([button("Scale −0.1%", #selector(scaleDown(_:))), button("Scale +0.1%", #selector(scaleUp(_:))),
                                    button("−0.05°", #selector(fineLeft(_:))), button("+0.05°", #selector(fineRight(_:)))]),
-            mirror,
-            label("RGB scale: 10–1000%. Enter an exact angle or scale, or use the fine steps. Below 100% shrinks RGB; above 100% enlarges it. IR temperature data and measurement coordinates stay unchanged."),
-            label("Use Blend at 50% and align a warm object's edges at the working distance. Rotation, scale and X/Y correct the relative mounting and field of view; depth/parallax and lens distortion can still leave edge mismatch."),
-            label("5 · Software timing adjustment"),
+            label("Scale range 10–1000%. Only the RGB image moves.")
+        ])
+        let timing = page([
+            heading("Frame timing"),
             NativeWorkspace.stack([number("offset", "RGB offset ms", "0"), number("tolerance", "Tolerance ms", "100")]),
-            label("Pairs use frame arrival times, not synchronised exposures. Unmatched RGB frames fall back to thermal. Changing distance or camera mounting can require realignment."),
-            NativeWorkspace.stack([button("Reset alignment", #selector(reset(_:))), button("Save for this camera", #selector(save(_:)))])])
+            label("Frames are paired by arrival time. Adjust offset for consistent lag. A larger tolerance allows more time between frames. Unmatched frames show thermal only.")])
+        pages = [setup, board, hand, manual, timing]
+        sections.target = self
+        sections.action = #selector(changeSection(_:))
+        sections.selectedSegment = 0
+        sections.setAccessibilityLabel("Alignment settings")
+        opacityValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        opacityValue.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        feedback.font = .systemFont(ofSize: 12, weight: .medium)
+        let body = NSView()
+        for page in pages {
+            body.addSubview(page)
+            page.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([page.topAnchor.constraint(equalTo: body.topAnchor),
+                                         page.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+                                         page.trailingAnchor.constraint(equalTo: body.trailingAnchor)])
+            pageHeights.append(page.bottomAnchor.constraint(equalTo: body.bottomAnchor))
+        }
+        let separator = NSBox(); separator.boxType = .separator
+        let root = NativeWorkspace.stack([
+            heading("Visible camera"), devicePicker,
+            NativeWorkspace.stack([button("Refresh cameras", #selector(refreshDevices(_:))),
+                button("Start RGB", #selector(start(_:))), button("Stop RGB", #selector(stop(_:)))]),
+            status, modePicker,
+            NativeWorkspace.stack([opacityLabel, alpha, opacityValue,
+                button("Blend 50%", #selector(blend(_:)))]),
+            sections, body, separator,
+            NativeWorkspace.stack([button("Reset alignment", #selector(reset(_:))), button("Save for this camera", #selector(save(_:)))]),
+            feedback])
+        changeSection(sections)
         root.orientation = .vertical
         root.alignment = .leading
-        root.spacing = 12
+        root.spacing = 10
         for child in root.arrangedSubviews { child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true }
         let content = RGBPanelContent(frame: NSRect(x: 0, y: 0, width: 510, height: 850))
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -207,7 +256,34 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
         scroll.autohidesScrollers = true
         scroll.documentView = content
         window?.contentView = scroll
-        content.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(850, root.fittingSize.height + 36)))
+        content.setFrameSize(NSSize(width: scroll.contentSize.width, height: scroll.contentSize.height))
+        resizePage()
+    }
+
+    private func resizePage() {
+        guard let scroll = window?.contentView as? NSScrollView, let content = scroll.documentView,
+              let root = content.subviews.first as? NSStackView else { return }
+        content.layoutSubtreeIfNeeded()
+        content.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(scroll.contentSize.height, root.fittingSize.height + 36)))
+    }
+
+    @objc private func changeSection(_ sender: NSSegmentedControl) {
+        guard pages.indices.contains(sender.selectedSegment) else { return }
+        NSLayoutConstraint.deactivate(pageHeights)
+        for (index, page) in pages.enumerated() { page.isHidden = index != sender.selectedSegment }
+        pageHeights[sender.selectedSegment].isActive = true
+        resizePage()
+    }
+
+    @objc private func showHand(_ sender: Any?) {
+        sections.selectedSegment = 2
+        changeSection(sections)
+    }
+
+    @objc private func blend(_ sender: Any?) {
+        modePicker.selectItem(at: 2)
+        alpha.doubleValue = 0.5
+        apply(nil)
     }
 
     @objc private func refreshDevices(_ sender: Any?) {
@@ -300,7 +376,13 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
         NSPasteboard.general.setString(camera.calibrationReport, forType: .string)
         status.stringValue = "Copied last completed attempt: fit result, timing and point coordinates (no images)."
     }
-    @objc private func save(_ sender: Any?) { apply(nil); camera.saveAlignment(); status.stringValue = "Alignment saved for this camera." }
+    @objc private func save(_ sender: Any?) {
+        guard planePanel?.hasPreview != true else { feedback.stringValue = "Save or cancel the plane preview first."; return }
+        guard applyFields() else { return }
+        guard devicePicker.selectedItem != nil else { feedback.stringValue = "Select a camera first."; return }
+        camera.saveAlignment()
+        feedback.stringValue = "Alignment saved for this camera."
+    }
     @objc private func reset(_ sender: Any?) {
         let mode = camera.alignment.mode
         camera.alignment = RGBAlignment()
@@ -309,27 +391,39 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
     }
     func controlTextDidEndEditing(_ obj: Notification) { apply(nil) }
 
-    @objc private func apply(_ sender: Any?) {
-        func value(_ key: String) -> Double? { Double(fields[key]!.stringValue.replacingOccurrences(of: ",", with: ".")) }
+    @objc private func apply(_ sender: Any?) { _ = applyFields() }
+
+    private func applyFields() -> Bool {
+        func value(_ key: String) -> Double? {
+            guard let field = fields[key] else { return nil }
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let original = displayedNumbers[key], text == original.text { return original.value }
+            return Double(text.replacingOccurrences(of: ",", with: "."))
+        }
         guard let x = value("x"), let y = value("y"), let zoom = value("zoom"), let angle = value("angle"),
-              let offset = value("offset"), let tolerance = value("tolerance") else { return }
+              let offset = value("offset"), let tolerance = value("tolerance") else { feedback.stringValue = "Enter a number in every field."; return false }
         let old = camera.alignment
         var settings = RGBAlignment(x: x, y: y, zoom: zoom / 100, degrees: angle,
                                     mirrored: mirror.state == .on, alpha: alpha.doubleValue,
                                     mode: modePicker.indexOfSelectedItem, timeOffsetMS: offset, toleranceMS: tolerance, plane: old.plane)
+        if fields["zoom"]?.stringValue == displayedNumbers["zoom"]?.text {
+            settings.zoom = old.zoom
+        }
         if old.plane != nil {
             settings.x = old.x; settings.y = old.y; settings.zoom = old.zoom
             settings.degrees = old.degrees; settings.mirrored = old.mirrored
         } else if centredZoom.state == .on && settings.zoom != old.zoom {
             guard let scaled = old.scaled(to: settings.zoom) else {
-                status.stringValue = "Scale would exceed the supported position or zoom range."; return
+                feedback.stringValue = "Scale would exceed the supported position or zoom range."; return false
             }
             settings.x = scaled.x + (x - old.x)
             settings.y = scaled.y + (y - old.y)
         }
-        guard settings.isValid else { status.stringValue = "Check values: scale 10–1000%, angle ±180°, X/Y ±256, tolerance 10–500 ms, offset ±500 ms."; return }
+        guard settings.isValid else { feedback.stringValue = "Check values: scale 10–1000%, angle ±180°, X/Y ±256, tolerance 10–500 ms, offset ±500 ms."; return false }
+        feedback.stringValue = ""
         camera.alignment = settings
         sync() // Refresh the X/Y values changed by fixed-centre scaling.
+        return true
     }
     private func sync() {
         irOrientation.selectedSegment = irRotation().rawValue
@@ -338,12 +432,17 @@ final class RGBAlignmentPanel: NSWindowController, NSTextFieldDelegate {
         planeStatus.stringValue = s.plane.map { "Active plane: \($0.name) · \($0.pointCount) pairs. Keep camera mounting, focus and surface height fixed." }
             ?? "No plane profile active. Freeze the board and match its corners to correct perspective."
         for (key, value) in ["x":s.x, "y":s.y, "zoom":s.zoom * 100, "angle":s.degrees, "offset":s.timeOffsetMS, "tolerance":s.toleranceMS] {
-            // Round-trip the transform exactly: applying opacity or saving
-            // must not look like another zoom edit and shift the crop anchor.
-            fields[key]?.stringValue = String(format: "%.17g", value)
+            // Retain full precision until the user actually edits a field.
+            let text = String(format: "%.7g", value)
+            displayedNumbers[key] = (text, value)
+            fields[key]?.stringValue = text
+            fields[key]?.toolTip = String(value)
         }
         modePicker.selectItem(at: s.mode)
         alpha.doubleValue = s.alpha
+        opacityLabel.stringValue = s.mode == 3 ? "Contour strength" : "Thermal opacity"
+        alpha.setAccessibilityLabel(s.mode == 3 ? "RGB contour strength" : "Thermal image opacity")
+        opacityValue.stringValue = "\(Int((s.alpha * 100).rounded()))%"
         mirror.state = s.mirrored ? .on : .off
     }
 }

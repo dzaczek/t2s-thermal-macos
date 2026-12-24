@@ -67,8 +67,47 @@ enum MeasurementChecks {
         var invalid = temps; invalid[area.y * width + area.x] = .nan
         precondition(!evaluate(area, invalid, 3, 2).average.isFinite)
         precondition(!evaluate(area, [], 3, 2).average.isFinite)
+        checkPartialFrame()
         checkRenderer(area: area, temps: temps, mixed: mixed, off: off, width: width, height: height)
         print("PASS: area/line 3 Max + 2 Min, 6 Max only, independent Off, plateaus, rotation, crossings and unchanged statistics.")
+    }
+
+    private static func checkPartialFrame() {
+        let width = 80, height = 60
+        var values = [Double](repeating: 20, count: width * height)
+        for y in 20..<40 {
+            for x in 20..<50 { values[y * width + x] = .nan }
+        }
+        let frame = ThermalRenderer.Frame(temperatures: values,
+            normalized: ThermalProcessor.normalize(values, from: 10, to: 30),
+            imageWidth: width, imageHeight: height, extremes: ThermalProcessor.extremes(values),
+            centerTemp: .nan, palette: .ironbow, calibrationNote: "Empirical · masked",
+            scaleMin: 10, scaleMax: 30, isothermBelow: 25,
+            showsMax: false, showsMin: false, showsCentre: false)
+        let rendered = NSBitmapImageRep(cgImage: ThermalRenderer.render(frame)!)
+        let layout = ThermalRenderer.layout(imgW: width, imgH: height)
+        func pixel(_ x: Int) -> NSColor {
+            let p = layout.centre(x: x, y: 30)
+            return rendered.colorAt(x: Int(p.x), y: rendered.pixelsHigh - 1 - Int(p.y))!.usingColorSpace(.deviceRGB)!
+        }
+        let dark = pixel(33), light = pixel(30)
+        precondition(abs(dark.redComponent - dark.blueComponent) < 0.02)
+        precondition(light.redComponent - dark.redComponent > 0.2, "Invalid pixels need a visible hatch")
+        let valid = pixel(60)
+        precondition(valid.blueComponent > valid.redComponent, "Alarm colour remains on measured pixels")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try! Recorder.writeCSV([.nan, 30, .infinity, -3.25], width: 2, height: 2, to: url)
+        let text = try! String(contentsOf: url, encoding: .utf8)
+        precondition(text == ",30.00\n,-3.25\n", "Masked cells must be empty, preserving position")
+
+        let changes = ChangeDetector()
+        _ = changes.update(values, width: width, height: height)
+        let clear = [Double](repeating: 20, count: values.count)
+        precondition(changes.update(clear, width: width, height: height).isEmpty)
+        let heated = values.map { $0.isNaN ? 30.0 : $0 }
+        precondition(changes.update(heated, width: width, height: height).count == 1)
+        print("PASS: empirical hatch, CSV blanks and change detection after re-entering the span.")
     }
 
     private static func checkRenderer(area: Measurement, temps: [Double], mixed: MeasurementResult,

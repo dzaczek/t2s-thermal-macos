@@ -27,15 +27,72 @@ Nothing in the source hard-codes a team identifier: the entitlements use
 Xcode's `$(TeamIdentifierPrefix)`, and the App Group name is read back at
 runtime from the build's own code signature (`Shared/AppIdentity.swift`).
 
-### Releasing a signed, notarised build
+## Test a clean checkout
+
+Use a macOS desktop session with full Xcode, XcodeGen, ripgrep and Python
+3.12. The test runners compile Swift directly. They do not install the app
+or open a camera. The UI suite creates temporary windows and compiles the
+three bundled Core ML models.
 
 ```bash
-xcrun notarytool store-credentials T2SCamera \
-  --apple-id you@example.com --team-id XXXXXXXXXX --password <app-specific-password>
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+brew install xcodegen ripgrep python@3.12
+python3.12 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
+bash camera_extension/Tests/run.sh
+bash camera_extension/Tests/workspace.sh
 ```
 
-Set `T2S_NOTARY_PROFILE=T2SCamera` in `camera_extension/build.config`, then run
-`./build.sh --release` to produce the signed, notarised disk image.
+The first suite generates synthetic frames, compares Standard against
+Python, tests Empirical separately and replays saved test snapshots. The
+second covers native controls, measurement geometry, RGB alignment, masked
+pixels, CSV, building analysis, model inference and rendering. See the
+[validation notes](algorithm-validation.md). For changes to radiometry,
+also record independent references on hardware. For RGB changes, repeat
+the plane check with points excluded from the fit.
+
+## Releasing a signed, notarised build
+
+Use a clean checkout with the intended source, model packages and licence
+files. **The release script replaces `camera_extension/dist`.** Save previous
+packages elsewhere before running it. The regular install command replaces
+`/Applications/T2SCamera.app` and stops running instances. Finish recordings
+before installing.
+
+1. Update `Version.xcconfig` and the changelog. Run both suites. Check the
+   working tree for personal captures, profiles and signing files.
+2. Select a team with a Developer ID Application identity and provisioning
+   for the system extension. See [build.config.example](../camera_extension/build.config.example)
+   for local overrides. If export needs access, sign into Xcode or configure
+   the optional App Store Connect key outside version control.
+3. Store notarisation credentials interactively and set `T2S_NOTARY_PROFILE=T2SCamera`
+   in the ignored `camera_extension/build.config`.
+
+```bash
+xcrun notarytool store-credentials T2SCamera
+./build.sh --release
+```
+
+4. Check both Apple submissions for `Accepted`. Verify the DMG, mount it,
+   repeat signature and ticket validation on the enclosed app, and inspect
+   the app and extension versions and architectures. Confirm the disk image
+   contains just the app and the Applications link.
+
+```bash
+cd camera_extension/dist
+image=$(ls T2SCamera-*.dmg)
+codesign --verify --strict "$image"
+xcrun stapler validate "$image"
+spctl --assess --type open --context context:primary-signature -v "$image"
+shasum -a 256 "$image" > SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+5. Tag the tested commit as `v<version>`. Publish the DMG and `SHA256SUMS.txt`
+   together with the corresponding source, known limitations, upgrade notes
+   and a link to the tagged guide. Download the published DMG and compare
+   its SHA-256. Keep local exports, build logs, API keys and provisioning
+   files out of the release attachments.
 
 ### Version and build number
 

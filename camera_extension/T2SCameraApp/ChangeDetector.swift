@@ -56,7 +56,9 @@ final class ChangeDetector {
         // previous state rather than partly against itself.
         let alpha = 1.0 / (ChangeDetector.adaptSeconds * frameRate)
         for i in 0..<(width * height) {
-            baseline[i] += (temps[i] - baseline[i]) * alpha
+            // Re-seed a pixel when it re-enters the calibrated span.
+            if !baseline[i].isFinite || !temps[i].isFinite { baseline[i] = temps[i] }
+            else { baseline[i] += (temps[i] - baseline[i]) * alpha }
         }
         return regions
     }

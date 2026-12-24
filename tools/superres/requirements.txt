@@ -1,0 +1,7 @@
+# The newest PyTorch that coremltools 9 is tested with.
+torch==2.7.0
+coremltools==9.0
+numpy<2
+pillow
+# replay.py imports the camera decoder, which needs OpenCV.
+opencv-python-headless==4.10.0.84

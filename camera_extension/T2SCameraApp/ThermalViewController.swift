@@ -49,6 +49,24 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     private let changeDetector = ChangeDetector()
     var detectChanges = false { didSet { syncWorkspace() } }
 
+    /// Display only; see DisplayEnhancer.
+    private let enhancer = DisplayEnhancer()
+    private let upscaler = SuperResolution()
+    var upscaling: SuperResolution.Network { upscaler.network }
+    var reducesNoise: Bool { enhancer.reducesNoise }
+    var enhancesDetail: Bool { enhancer.enhancesDetail }
+    var autoContrast: Bool { enhancer.autoContrast }
+
+    /// Protected by frameLock, with the values it was last given.
+    private var comparison = TemperatureComparison()
+    private var comparisonValues: [String: Double] = [:]
+    private var lastComparisons: [String: TemperatureComparison.Reading] = [:]
+    private var comparisonSound = false
+    var comparisonReference: TemperatureComparison.Reference {
+        frameLock.lock(); defer { frameLock.unlock() }
+        return comparison.reference
+    }
+
     /// Which measurement range the camera is in. Set explicitly at startup:
     /// the camera keeps whatever it was last put in, and decoding a frame
     /// against the wrong range gives confidently wrong temperatures.
@@ -94,7 +112,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     private var maxField = NSTextField()
     private var isoAboveField = NSTextField()
     private var isoBelowField = NSTextField()
-    private var table = NSTableView()
+    private let table = MeasurementTable()
     private var emissivityField = NSTextField()
     private var recordButton = NSButton()
     private var intervalButton = NSButton()
@@ -112,6 +130,10 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     weak var toolbarRange: NSSegmentedControl?
     weak var toolbarNewSpots: NSButton?
     weak var toolbarVirtualCam: NSButton?
+    weak var toolbarNUC: NSButton?
+    private var nucButtons: [NSButton] = []
+    private let nucInfo = NSTextField(labelWithString: "")
+    private(set) var nucAdvice = NUCAdvice.off
     weak var toolbarRecord: NSButton?
     weak var toolbarTrack: NSButton?
     private var trackButton = NSButton()
@@ -126,22 +148,44 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     private let workspacePlot = NSPopUpButton()
     private let workspaceRange = NSSegmentedControl()
     private let workspaceMarkers = NSSegmentedControl()
+    private let enginePicker = NSPopUpButton()
+    private var profile: EmpiricalRadiometry?
+    private var empirical = false
+    private var collecting = false
+    private var signalWindow = EmpiricalRadiometry.Window()
     private let workspaceHardwareRange = NSPopUpButton()
     private var workspaceVirtual = NSButton()
     private var workspaceChanges = NSButton()
+    private var workspaceNoise = NSButton()
+    private var workspaceDetail = NSButton()
+    private var workspaceContrast = NSButton()
+    /// Building workspace. Both values are guarded by frameLock.
+    private var building = BuildingAnalysis()
+    private var buildingActive = false
+    private let buildingView = NSPopUpButton()
+    private var buildingIndoor = NSTextField(), buildingOutdoor = NSTextField(), buildingHumidity = NSTextField()
+    private var buildingLimit = NSTextField(), buildingStep = NSTextField()
+    private var buildingIsotherms = NSButton()
+    private let buildingResult = NSTextField(wrappingLabelWithString: "")
+    private let workspaceUpscale = NSPopUpButton()
+    private let comparisonPicker = NSPopUpButton()
+    private var comparisonField = NSTextField()
     private var workspaceTools = NSSegmentedControl()
     private var quickVideo = NSButton()
     private var quickInterval = NSButton()
     private var quickLog = NSButton()
 
     /// Kept together under frameLock so calibration cannot mix two frames.
-    private var lastCalibrationSample: Calibration.Sample?
+    private var snapshot: RadiometrySnapshot?
+    private var referenceWindow = Calibration.Window()
     private var lastCalibrationTime = Date.distantPast
 
     /// Written on the capture queue, read on the main queue by the save
     /// actions and the interval timer, so both go through this lock.
     private let frameLock = NSLock()
     private var lastImage: CGImage?
+    /// What `lastImage` was drawn from, to redraw a photo with a slower network.
+    private var lastFrame: (frame: ThermalRenderer.Frame, rotation: ImageRotation)?
     private var lastTemps: [Double] = []
     private var lastResults: [(Measurement, MeasurementResult)] = []
     private var lastLogRow: [String: Double] = [:]
@@ -181,14 +225,17 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         imageView.onAddSpot = { [weak self] x, y in
             self?.measurements.addSpot(x: x, y: y)
             self?.table.reloadData()
+            self?.syncComparison()
         }
         imageView.onAddArea = { [weak self] x, y, w, h in
             self?.measurements.addArea(x: x, y: y, w: w, h: h)
             self?.table.reloadData()
+            self?.syncComparison()
         }
         imageView.onAddLine = { [weak self] x, y, x2, y2 in
             self?.measurements.addLine(x: x, y: y, x2: x2, y2: y2)
             self?.table.reloadData()
+            self?.syncComparison()
         }
         buildNativeWorkspace()
     }
@@ -283,6 +330,20 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             return result
         }
         func row(_ views: NSView...) -> NSStackView { NativeWorkspace.stack(views) }
+        /// Same-sized controls across the whole card.
+        func equalRow(_ views: NSView...) -> NSStackView {
+            let result = NativeWorkspace.stack(views)
+            result.distribution = .fillEqually
+            return result
+        }
+        /// A name on the left, its control at the right edge.
+        func setting(_ name: NSView, _ control: NSView...) -> NSStackView {
+            let gap = NSView()
+            gap.setContentHuggingPriority(.init(1), for: .horizontal)
+            let result = NativeWorkspace.stack([name, gap] + control)
+            result.distribution = .fill
+            return result
+        }
         func controlGroup(_ title: String, _ control: NSView) -> NSStackView {
             NativeWorkspace.stack([text(title), control])
         }
@@ -325,6 +386,24 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         workspaceChanges = NSButton(checkboxWithTitle: "New changes", target: self,
                                     action: #selector(toggleChangeDetection(_:)))
         workspaceChanges.font = .systemFont(ofSize: 11)
+        workspaceNoise = NSButton(checkboxWithTitle: "Reduce noise", target: self,
+                                  action: #selector(toggleNoiseReduction(_:)))
+        workspaceNoise.toolTip = "Averages still parts of the picture over time. Temperatures are not changed."
+        workspaceDetail = NSButton(checkboxWithTitle: "Enhance detail", target: self,
+                                   action: #selector(toggleDetail(_:)))
+        workspaceDetail.toolTip = "Raises local contrast. Colours then differ slightly from the scale; temperatures are not changed."
+        workspaceContrast = NSButton(checkboxWithTitle: "Auto contrast", target: self,
+                                     action: #selector(toggleAutoContrast(_:)))
+        workspaceContrast.toolTip = "Gives more colours to the temperatures that fill most of the picture. The scale bar shows what each colour means; temperatures are not changed."
+        for box in [workspaceNoise, workspaceDetail, workspaceContrast] { box.font = .systemFont(ofSize: 11) }
+        workspaceUpscale.addItems(withTitles: SuperResolution.Network.allCases.map(\.menuTitle))
+        // validateMenuItem ticks by tag, here as in the View menu.
+        for (index, item) in workspaceUpscale.itemArray.enumerated() { item.tag = index }
+        workspaceUpscale.target = self
+        workspaceUpscale.action = #selector(selectUpscaling(_:))
+        workspaceUpscale.setAccessibilityLabel("AI upscaling network")
+        workspaceUpscale.toolTip = "Draws the picture at twice the resolution. The added detail is a guess; temperatures are not changed."
+        upscaler.onMessage = { [weak self] in self?.setCaptureStatus($0); self?.syncWorkspace() }
         let displayTop = row(controlGroup("Palette", workspacePalette),
                              controlGroup("Plots", workspacePlot), workspaceMarkers)
         let displayBottom = row(workspaceRange, minField, text("—"), maxField, text("°C"),
@@ -335,6 +414,8 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         workspaceTools = NSSegmentedControl(labels: ["Area", "Line"], trackingMode: .selectOne,
                                              target: self, action: #selector(toolbarToolChanged(_:)))
         // Click always places a point; a drag uses the selected area/line tool.
+        nucButtons = [button("NUC", #selector(runNUC(_:))), button("NUC", #selector(runNUC(_:)))]
+        nucInfo.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let toolViews: [NSView] = [
             text("MEASURE"),
             hint("Click: point\nDrag: tool"),
@@ -342,7 +423,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             button("↺ IR", #selector(rotateLeft(_:))),
             button("↻ IR", #selector(rotateRight(_:))),
             button("Reset IR", #selector(resetRotation(_:))),
-            button("NUC", #selector(runNUC(_:))),
+            nucButtons[0],
             betaButton("IR + RGB", #selector(showRGBAlignment(_:))),
             betaButton("Plane", #selector(showPlaneAlignment(_:)))
         ]
@@ -353,21 +434,18 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         table.dataSource = self
         table.delegate = self
         table.rowHeight = 25
-        table.usesAlternatingRowBackgroundColors = true
         table.style = .inset
+        table.intercellSpacing.width = 3 // six columns in the narrow inspector
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        for (id, title, width) in [("name", "Object", 55.0), ("min", "Min", 49.0),
-                                    ("avg", "Avg", 49.0), ("max", "Max", 49.0), ("emis", "ε", 42.0)] {
+        for (id, title, width) in [("name", "Object", 44.0), ("min", "Min", 38.0),
+                                    ("avg", "Avg", 38.0), ("max", "Max", 38.0),
+                                    ("delta", "ΔT", 38.0), ("emis", "ε", 30.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title
             column.width = width
             table.addTableColumn(column)
         }
-        let tableScroll = NSScrollView()
-        tableScroll.hasVerticalScroller = true
-        tableScroll.autohidesScrollers = true
-        tableScroll.documentView = table
-        tableScroll.heightAnchor.constraint(equalToConstant: 175).isActive = true
+        table.embed()
         trackButton = button("Stick to object", #selector(toggleTrackSelected(_:)))
         trackButton.toolTip = "Track the selected point, area or line as the camera or object moves."
         let areaControls = MeasurementMarkerControls(name: "Area", defaults: areaMarkers)
@@ -395,33 +473,88 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         emissivityField = field("", #selector(applyEmissivity(_:)), width: 58)
         emissivityField.placeholderString = "global"
         emissivityField.setAccessibilityLabel("Selected object emissivity, empty uses global")
-        let measurementCard = WorkspaceCard("Measurements", views: [
-            tableScroll,
-            row(trackButton, button("Unstick all", #selector(stopAllTracking(_:)))),
-            row(button("Remove", #selector(removeMeasurement(_:))),
-                button("Clear all", #selector(clearMeasurements(_:)))),
-            row(text("Emissivity ε"), emissivityField, button("Apply", #selector(applyEmissivity(_:)))),
-            text("Area markers"), areaControls,
-            text("Line markers"), lineControls,
-            row(text("Crossings"), lineModeControl, linePointsField),
-            hint("Counts apply to each area / line. Fewer distinct features = fewer points."),
+        let measurementCard = WorkspaceCard("Measurements", collapsed: false, views: [
+            table.container,
+            equalRow(trackButton, button("Unstick all", #selector(stopAllTracking(_:)))),
+            equalRow(button("Remove", #selector(removeMeasurement(_:))),
+                     button("Clear all", #selector(clearMeasurements(_:)))),
+            setting(text("Emissivity ε"), emissivityField, button("Apply", #selector(applyEmissivity(_:)))),
             hint("Click = point · drag = area/line · Shift switches the drag tool.")
+        ])
+        let markerCard = WorkspaceCard("Area & line markers", collapsed: true, views: [
+            setting(text("Area"), areaControls),
+            setting(text("Line"), lineControls),
+            setting(text("Line crossings"), lineModeControl, linePointsField),
+            hint("Counts apply to each area / line. Fewer distinct features = fewer points.")
         ])
         workspaceHardwareRange.addItems(withTitles: ["Normal  −20…120 °C", "High  −20…450 °C"])
         workspaceHardwareRange.target = self
         workspaceHardwareRange.action = #selector(workspaceHardwareRangeChanged(_:))
-        let cameraCard = WorkspaceCard("Sensor & temperature", views: [
+        enginePicker.addItems(withTitles: ["Standard engine", "Empirical · Experimental"])
+        enginePicker.target = self
+        enginePicker.action = #selector(selectEngine(_:))
+        let cameraCard = WorkspaceCard("Sensor & temperature", collapsed: false, views: [
             workspaceHardwareRange,
-            row(button("NUC", #selector(runNUC(_:))),
-                button("1 reference", #selector(calibrateTemperature(_:))),
-                button("2 references", #selector(calibrateTwoPoint(_:)))),
+            enginePicker,
+            button("Build five-point profile…", #selector(buildProfile(_:))),
+            equalRow(nucButtons[1],
+                     button("1 reference", #selector(calibrateTemperature(_:))),
+                     button("2 references", #selector(calibrateTwoPoint(_:)))),
+            nucInfo,
             button("Reset calibration for this range", #selector(resetCalibration(_:))),
-            hint("NUC evens out pixels. Temperature calibration uses a known reference."),
-            row(workspaceChanges, changeThresholdField, text("Δ°C"))
+            hint("NUC evens out pixels. Temperature calibration uses a known reference.")
+        ])
+        let pictureCard = WorkspaceCard("Picture", collapsed: false, views: [
+            equalRow(workspaceNoise, workspaceDetail),
+            workspaceContrast,
+            setting(text("AI upscale ×2"), workspaceUpscale)
+        ])
+        comparisonPicker.target = self
+        comparisonPicker.action = #selector(comparisonChanged(_:))
+        comparisonPicker.setAccessibilityLabel("Temperature comparison reference")
+        comparisonField = field("5.0", #selector(comparisonLimitChanged(_:)))
+        comparisonField.setAccessibilityLabel("Temperature difference alarm limit Celsius")
+        let comparisonSoundBox = NSButton(checkboxWithTitle: "Sound", target: self,
+                                          action: #selector(toggleComparisonSound(_:)))
+        comparisonSoundBox.font = .systemFont(ofSize: 11)
+        let comparisonCard = WorkspaceCard("Compare ΔT", collapsed: true, views: [
+            setting(workspaceChanges, changeThresholdField, text("Δ°C")),
+            comparisonPicker,
+            button("Save current as baseline", #selector(saveComparisonBaseline(_:))),
+            row(text("Alarm at ±"), comparisonField, text("°C"), comparisonSoundBox),
+            hint("Points compare their average, areas and lines their maximum. The alarm starts after 1 second.")
+        ])
+        buildingView.addItems(withTitles: BuildingAnalysis.View.allCases.map(\.title))
+        buildingView.target = self
+        buildingView.action = #selector(buildingChanged(_:))
+        buildingView.setAccessibilityLabel("Building analysis view")
+        buildingIndoor = field("", #selector(buildingChanged(_:)), width: 44)
+        buildingOutdoor = field("", #selector(buildingChanged(_:)), width: 44)
+        buildingHumidity = field("", #selector(buildingChanged(_:)), width: 44)
+        buildingLimit = field("0.72", #selector(buildingChanged(_:)), width: 44)
+        buildingStep = field("1.0", #selector(buildingChanged(_:)), width: 44)
+        buildingIndoor.setAccessibilityLabel("Indoor air temperature Celsius")
+        buildingOutdoor.setAccessibilityLabel("Outdoor air temperature Celsius")
+        buildingHumidity.setAccessibilityLabel("Indoor relative humidity percent")
+        buildingLimit.setAccessibilityLabel("Lowest acceptable fRsi")
+        buildingStep.setAccessibilityLabel("Isotherm spacing Celsius")
+        buildingIsotherms = NSButton(checkboxWithTitle: "Isotherms every", target: self,
+                                     action: #selector(buildingChanged(_:)))
+        buildingIsotherms.font = .systemFont(ofSize: 11)
+        buildingResult.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        buildingResult.preferredMaxLayoutWidth = 280
+        let buildingCard = WorkspaceCard("Thermal bridges · buildings only", views: [
+            hint("For walls, ceilings and corners, seen from inside\na heated room in winter. Not for electronics."),
+            buildingView,
+            row(text("Indoor"), buildingIndoor, text("°C   Outdoor"), buildingOutdoor, text("°C")),
+            row(text("Humidity"), buildingHumidity, text("%   fRsi limit"), buildingLimit),
+            row(buildingIsotherms, buildingStep, text("°C")),
+            buildingResult,
+            hint("Calibrate first. Ignore glass, bare metal and\nreflections. This finds places to check; it is not\nan energy audit.")
         ])
         workspaceVirtual = NSButton(checkboxWithTitle: "Publish virtual camera", target: self,
                                     action: #selector(toggleVirtualCamera(_:)))
-        let sharingCard = WorkspaceCard("Sharing", views: [
+        let sharingCard = WorkspaceCard("Sharing", collapsed: true, views: [
             workspaceVirtual,
             button("Install / manage extension…", #selector(workspaceManageExtension(_:))),
             hint("Measurements and on-image plots are included in the shared frame.")
@@ -464,17 +597,22 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         quickInterval = button("Start time-lapse", #selector(toggleInterval(_:)))
         quickLog = button("Start CSV log", #selector(toggleLog(_:)))
         let workspace = NativeWorkspace(tools: toolViews, display: [displayTop, displayBottom],
-                                        sidebar: [measurementCard, cameraCard, sharingCard],
+                                        sidebar: [measurementCard, cameraCard, pictureCard, markerCard, comparisonCard, sharingCard],
+                                        building: buildingCard,
                                         capture: [photoCard, videoCard, intervalCard, logCard],
                                         quickCapture: [text("CAPTURE"), button("Save photo", #selector(savePhoto(_:))),
                                                        quickVideo, quickInterval, quickLog,
                                                        button("Output folder", #selector(openOutputFolder(_:)))],
                                         status: statusLabel, captureStatus: captureStatus)
         self.workspace = workspace
+        showNUC(.off)
+        table.onHeightChanged = { [weak workspace] in workspace?.needsLayout = true }
+        syncComparison()
         workspace.irPower.target = self
         workspace.irPower.action = #selector(toggleIRCamera(_:))
         workspace.imageHost.addSubview(imageView)
         workspace.imageHost.addSubview(chartView)
+        workspace.onModeChanged = { [weak self] in self?.updateBuilding() }
         workspace.onLayoutChanged = { [weak self] in self?.layoutImageAndChart() }
         view.addSubview(workspace)
         syncWorkspace()
@@ -495,6 +633,10 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         workspaceMarkers.setSelected(showCentre, forSegment: 2)
         workspaceTools.selectedSegment = dragTool.rawValue
         workspaceChanges.state = detectChanges ? .on : .off
+        workspaceNoise.state = reducesNoise ? .on : .off
+        workspaceDetail.state = enhancesDetail ? .on : .off
+        workspaceContrast.state = autoContrast ? .on : .off
+        workspaceUpscale.selectItem(at: upscaling.rawValue)
         workspaceVirtual.state = publishToVirtualCam ? .on : .off
         workspaceHardwareRange.selectItem(at: measurementRange == .high ? 1 : 0)
         minField.isEnabled = manualRange
@@ -560,7 +702,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     private func closeShutter(for generation: UUID) -> Bool {
         frameLock.lock(); defer { frameLock.unlock() }
         guard captureGeneration == generation else { return false }
-        try? UVCControl.send(UVCControl.cmdShutterClose)
+        do { try UVCControl.send(UVCControl.cmdShutterClose) } catch { return false }
         return true
     }
 
@@ -570,7 +712,9 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         frameLock.lock(); captureGeneration = UUID(); frameLock.unlock()
         isIRRunning = false
         capture.onFrame = nil // drains in-flight rendering before state is cleared
+        discardProfile()
         capture.stop()
+        calibration.clearReference()
         nucInProgress = false
         rgbCamera.cancelMotion()
         rgbCamera.clearIRSnapshot()
@@ -581,21 +725,26 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         logButton.title = "Start CSV log"
         frameLock.lock()
         lastImage = nil
+        lastFrame = nil
         lastTemps = []
         lastResults = []
         lastLogRow = [:]
-        lastCalibrationSample = nil
+        clearComparisonReadings()
+        referenceWindow = Calibration.Window()
+        snapshot = nil
         lastCalibrationTime = .distantPast
         frameLock.unlock()
         history.clear()
         chartView.series = []
         tracker.stopAll()
         changeDetector.reset()
+        enhancer.reset()
         imageView.image = nil
         imageView.emptyMessage = "IR camera is OFF — click IR OFF · Start above"
         table.reloadData()
         virtualCam.clear()
         setStatus("IR camera OFF · capture and live measurements stopped")
+        showNUC(.off)
         syncToolbar()
     }
 
@@ -603,7 +752,6 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         guard !isIRRunning else { return }
         frameLock.lock()
         captureGeneration = UUID()
-        let generation = captureGeneration
         frameLock.unlock()
         imageView.emptyMessage = "Starting IR camera…"
         // Put the sensor in raw mode and commit sane radiometric parameters.
@@ -616,19 +764,16 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             try UVCControl.applyParameters(emissivity: 0.95, distanceMeters: 1,
                                            airTemp: 20, reflectedTemp: 20)
         } catch {
+            imageView.emptyMessage = "USB setup failed — reconnect the camera and retry"
             setStatus("USB setup failed: \(error.localizedDescription)")
+            return
         }
 
-        capture.onFrame = { [weak self] raw in
-            self?.handle(raw: raw, generation: generation)
-        }
         do {
             try capture.start()
             isIRRunning = true
             syncToolbar()
-            setStatus(calibration.isCalibrated
-                ? String(format: "Running. Using saved calibration (shutter offset %.2f).", calibration.shutterOffset)
-                : "Running, but not calibrated - press \u{2318}K aiming at something whose temperature you know.")
+            runNUC(nil)
         } catch {
             stopIRCamera()
             imageView.emptyMessage = "IR unavailable — connect camera and click Start"
@@ -652,75 +797,314 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     /// starting values. Needed because a bad calibration is otherwise sticky:
     /// it is stored, reloaded on launch, and there was no way out of it.
     @objc func resetCalibration(_ sender: Any?) {
-        calibration.resetToDefaults()
+        guard !empirical else { setStatus("Choose Standard to adjust standard calibration."); return }
+        capture.betweenFrames { calibration.resetToDefaults() }
+        invalidateBaseline()
         setStatus(String(format: "Calibration for this range reset to defaults "
                          + "(scale %.3f, offset %.1f). Calibrate again when ready.",
                          calibration.scale, calibration.shutterOffset))
     }
 
+    private var canSwitchEngine: Bool {
+        !nucInProgress && !recorder.isRecordingVideo && !recorder.isRunningInterval && !recorder.isLogging
+    }
+
+    // Called after draining the capture queue. Profiles belong to one NUC cycle.
+    private func discardProfile() {
+        if empirical { resetEngineReadings() }
+        profile = nil
+        empirical = false
+        enginePicker.selectItem(at: 0)
+    }
+
+    private func resetEngineReadings() {
+        clearReadings()
+        invalidateBaseline()
+        history.clear()
+        chartView.series = []
+        changeDetector.reset()
+        tracker.stopAll()
+        enhancer.reset()
+        virtualCam.clear()
+        imageView.image = nil
+        table.reloadData()
+        frameLock.lock()
+        snapshot = nil
+        frameLock.unlock()
+    }
+
+    private func activateEngine(_ useProfile: Bool, replacing candidate: EmpiricalRadiometry? = nil) {
+        capture.onFrame = nil
+        if let candidate { profile = candidate }
+        frameLock.lock()
+        captureGeneration = UUID()
+        let generation = captureGeneration
+        frameLock.unlock()
+        empirical = useProfile
+        enginePicker.selectItem(at: empirical ? 1 : 0)
+        resetEngineReadings()
+        capture.onFrame = { [weak self] raw in self?.handle(raw: raw, generation: generation) }
+        setStatus(empirical ? "Experimental profile active · same material only · ε overrides unavailable"
+                            : "Standard engine active")
+    }
+
+    @objc func selectEngine(_ sender: Any) {
+        let wanted = ((sender as? NSMenuItem)?.tag ?? enginePicker.indexOfSelectedItem) == 1
+        enginePicker.selectItem(at: empirical ? 1 : 0)
+        guard wanted != empirical else { return }
+        guard canSwitchEngine else { setStatus("Finish NUC and stop recording or logging first."); return }
+        if wanted && profile == nil { buildProfile(sender); return }
+        activateEngine(wanted)
+    }
+
+    @objc func buildProfile(_ sender: Any?) {
+        guard isIRRunning, canSwitchEngine, calibration.reference != nil else {
+            setStatus("Start IR, complete NUC and stop recording or logging first.")
+            return
+        }
+        guard let shutterFPA = calibration.referenceFPA, shutterFPA.isFinite else {
+            setCaptureStatus("No shutter temperature. Repeat NUC before building a profile.")
+            return
+        }
+        let generation = captureGeneration
+        let prompts = ["Cold limit of the intended span", "Middle temperature",
+                       "Hot limit of the intended span", "Check between cold and middle",
+                       "Check between middle and hot"]
+        var points: [EmpiricalRadiometry.Point] = []
+        capture.betweenFrames { collecting = true }
+        defer { capture.betweenFrames { collecting = false } }
+        var problem = ""
+        var previousInput = ""
+        while points.count < prompts.count {
+            let index = points.count
+            capture.betweenFrames { signalWindow = EmpiricalRadiometry.Window() }
+            let alert = NSAlert()
+            alert.messageText = "Experimental · \(index + 1)/5 · \(prompts[index])"
+            var hint = "Use the same matte material, distance and surroundings. Fill the centre with a uniform target. Enter the independently measured surface temperature in °C and hold still for 15 frames."
+            if index < 3 {
+                hint += "\n\nSeparate anchors by at least 6°C. NUC, range change or camera stop discards the profile. Custom emissivity is unavailable."
+            } else {
+                let a = points[index - 3].celsius, b = points[index - 2].celsius
+                hint += String(format: "\n\nUse a separate target near %.1f°C. Enter its measured value, not the suggested midpoint.", (a + b) / 2)
+            }
+            alert.informativeText = problem.isEmpty ? hint : problem + "\n\n" + hint
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+            field.stringValue = previousInput
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+            alert.addButton(withTitle: "Use reading")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard isCurrentCapture(generation), canSwitchEngine else {
+                setCaptureStatus("Profile cancelled. Camera or recording state changed.")
+                return
+            }
+            previousInput = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value = Double(previousInput.replacingOccurrences(of: ",", with: ".")), value.isFinite else {
+                problem = "Enter a numeric temperature."
+                continue
+            }
+            var point: EmpiricalRadiometry.Point?
+            capture.betweenFrames {
+                point = signalWindow.sample(at: ProcessInfo.processInfo.systemUptime, celsius: value)
+            }
+            guard let point else {
+                problem = "No stable 9×9 sample. Avoid edges, saturation and movement. Wait at least one second and retry."
+                continue
+            }
+            do {
+                let next = points + [point]
+                if next.count == prompts.count {
+                    let fit = try EmpiricalRadiometry(validating: next, high: measurementRange == .high,
+                                                      referenceFPA: shutterFPA)
+                    activateEngine(true, replacing: fit)
+                    setCaptureStatus(String(format: "Empirical · lower check %+.2f°C · upper check %+.2f°C · same material only",
+                                            fit.checkErrors[0], fit.checkErrors[1]))
+                    return
+                }
+                try EmpiricalRadiometry.validate(next, high: measurementRange == .high, referenceFPA: shutterFPA)
+                points = next
+                problem = ""
+                previousInput = ""
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    @objc func verifyProfile(_ sender: Any?) {
+        guard empirical, let fit = profile, isIRRunning, canSwitchEngine else { return }
+        let generation = captureGeneration
+        let alert = NSAlert()
+        alert.messageText = "Verify empirical profile"
+        alert.informativeText = "Hold a uniform reference within the calibrated span at the centre for at least one second. Enter its independently measured surface temperature (°C).\n\nThis does not change the fit. An error above 2°C discards the profile and restores Standard."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Check")
+        alert.addButton(withTitle: "Cancel")
+        capture.betweenFrames {
+            signalWindow = EmpiricalRadiometry.Window()
+            collecting = true
+        }
+        defer { capture.betweenFrames { collecting = false } }
+        guard alert.runModal() == .alertFirstButtonReturn,
+              isCurrentCapture(generation), canSwitchEngine else { return }
+        let report = NSAlert()
+        report.messageText = "No verification result"
+        do {
+            let input = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let known = Double(input.replacingOccurrences(of: ",", with: ".")), known.isFinite else {
+                throw EmpiricalRadiometry.Problem("Enter a numeric reference temperature.")
+            }
+            var point: EmpiricalRadiometry.Point?
+            capture.betweenFrames {
+                point = signalWindow.sample(at: ProcessInfo.processInfo.systemUptime, celsius: known)
+            }
+            guard let point else {
+                throw EmpiricalRadiometry.Problem("No stable 9×9 sample. Hold the target steady and retry.")
+            }
+            let delta = try fit.verificationError(for: point)
+            let failed = abs(delta) > 2
+            report.messageText = failed ? "Profile discarded · Standard restored" : "Reference check passed"
+            report.informativeText = String(format: "Reference %.2f°C · measured %.2f°C · error %+.2f°C",
+                                            known, known + delta, delta)
+            if failed {
+                activateEngine(false)
+                profile = nil
+                report.informativeText += "\nCheck the setup and build a new profile."
+            }
+        } catch {
+            report.informativeText = error.localizedDescription
+        }
+        report.runModal()
+    }
+
     @objc func selectRange(_ sender: NSMenuItem) {
         let wanted: ThermalDecoder.Range = sender.tag == 1 ? .high : .normal
-        guard wanted != measurementRange else { return }
+        guard !nucInProgress, wanted != measurementRange, !empirical || canSwitchEngine else {
+            if empirical && !canSwitchEngine { setStatus("Stop recording or logging before changing range.") }
+            workspaceHardwareRange.selectItem(at: measurementRange == .high ? 1 : 0)
+            return
+        }
+        let old = measurementRange
+        capture.onFrame = nil
+        discardProfile()
         measurementRange = wanted
         changeDetector.reset()
+        enhancer.reset()
+        invalidateBaseline()
+        guard isIRRunning else {
+            calibration.range = wanted
+            return
+        }
         do {
             try applyRange()
-            setStatus(measurementRange == .normal
-                ? "Range: -20 to 120C." + (calibration.isCalibrated ? "" : " Not calibrated for this range yet — press \u{2318}K.")
-                : "Range: -20 to 450C. The high-range correction is unverified upstream; check it against a known temperature."
-                  + (calibration.isCalibrated ? "" : " Not calibrated for this range yet — press \u{2318}K."))
+            runNUC(nil)
         } catch {
-            setStatus("Could not switch range: \(error.localizedDescription)")
+            measurementRange = old
+            stopIRCamera()
+            setStatus("Could not switch range: \(error.localizedDescription). Restart IR.")
         }
     }
 
     private func handle(raw: [UInt16], generation: UUID) {
         guard !nucInProgress else { return }
-        guard raw.count == ThermalCapture.width * ThermalCapture.fullHeight else { return }
+        guard raw.count == ThermalCapture.width * ThermalCapture.fullHeight else {
+            if collecting { signalWindow = EmpiricalRadiometry.Window() }
+            rejectTemperatureFrame(generation: generation)
+            return
+        }
         let tStart = CFAbsoluteTimeGetCurrent()
         Profile.shared.frameArrived()
         let W = ThermalCapture.width, H = ThermalCapture.imageHeight
         let meta = ThermalDecoder.metadata(from: raw)
-        var corrected = calibration.applyCorrection(raw)
-        calibration.repairDeadPixels(&corrected)
-
-        var asUInt16 = [UInt16](repeating: 0, count: corrected.count)
-        for i in 0..<corrected.count {
-            asUInt16[i] = UInt16(max(0, min(Double(ThermalDecoder.tableSize - 1), corrected[i].rounded())))
-        }
-        // Turn the corrected counts, not the finished picture: everything
-        // downstream -- markers, measurements, the mouse, the CSV -- then
-        // works in one orientation without knowing there was a rotation.
         let turn = rotation
+        var diagnostic = RadiometrySnapshot(raw: raw, calibration: calibration, rotation: turn.rawValue)
+        if empirical { diagnostic.empiricalPoints = profile?.points }
+        // Retain failed frames for troubleshooting without replacing a good
+        // snapshot with a half-processed frame during normal rendering.
+        defer {
+            if diagnostic.centreC == nil {
+                frameLock.lock(); snapshot = diagnostic; frameLock.unlock()
+            }
+        }
+        guard calibration.reference != nil else { return }
+        if let message = meta.parameterError {
+            if collecting { signalWindow = EmpiricalRadiometry.Window() }
+            rejectTemperatureFrame(generation: generation, reason: message + " Reconnect and retry.")
+            return
+        }
+        guard raw.prefix(W * H).allSatisfy({ $0 < ThermalDecoder.tableSize }),
+              meta.fpaRaw > 0, meta.fpaRaw < 16384,
+              meta.cal00 > 0, meta.cal00 < Double(ThermalDecoder.tableSize) else {
+            if collecting { signalWindow = EmpiricalRadiometry.Window() }
+            rejectTemperatureFrame(generation: generation)
+            return
+        }
         let (fw, fh) = turn.size(width: W, height: H)
-        let smoothed = turn.apply(ThermalProcessor.smooth(asUInt16, width: W, height: H),
-                                  width: W, height: H)
-
-        // Frames whose metadata cannot drive the model are skipped outright;
-        // rendering them would publish a 0C image and poison the readouts.
-        guard let table = ThermalDecoder.temperatureTable(
+        let centerIndex = (fh / 2) * fw + fw / 2
+        let smoothed: [Double]
+        let temps: [Double]
+        var missing = 0
+        var signals: [Double] = []
+        if empirical || collecting {
+            guard let signed = calibration.empiricalSignal(raw) else {
+                rejectTemperatureFrame(generation: generation, reason: "Missing shutter reference. Repeat NUC.")
+                return
+            }
+            signals = turn.apply(signed, width: W, height: H)
+            if collecting {
+                signalWindow.observe(signals, width: fw, height: fh, time: capture.frameArrivalTime, fpa: meta.fpaC)
+            }
+        }
+        if empirical {
+            smoothed = signals
+            guard let decoded = profile?.decode(signals, fpa: meta.fpaC) else {
+                rejectTemperatureFrame(generation: generation,
+                    reason: "Sensor drift exceeds 1°C. Stabilise, repeat NUC and rebuild the profile.")
+                return
+            }
+            missing = decoded.missing
+            guard missing < signals.count else {
+                rejectTemperatureFrame(generation: generation,
+                    reason: "No pixels inside the empirical span. Re-aim or choose Standard.")
+                return
+            }
+            temps = decoded.temperatures
+        } else {
+            var corrected = calibration.applyCorrection(raw, meta: meta)
+            calibration.repairDeadPixels(&corrected)
+            let clipped = corrected.map { UInt16(max(0, min(Double(ThermalDecoder.tableSize - 1), $0.rounded()))) }
+            smoothed = turn.apply(ThermalProcessor.smooth(clipped, width: W, height: H), width: W, height: H)
+            guard let table = ThermalDecoder.temperatureTable(
                 meta: meta, shutterOffset: calibration.shutterOffset,
-                range: measurementRange,
-                scale: calibration.scale, bias: calibration.bias) else {
-            rejectTemperatureFrame(generation: generation)
-            return
+                range: measurementRange, scale: calibration.scale, bias: calibration.bias) else {
+                rejectTemperatureFrame(generation: generation)
+                return
+            }
+            temps = lookup(smoothed, in: table)
+            guard temps.allSatisfy({ $0.isFinite }) else {
+                rejectTemperatureFrame(generation: generation)
+                return
+            }
         }
-        let temps = lookup(smoothed, in: table)
-        guard temps.allSatisfy({ $0.isFinite }) else {
-            rejectTemperatureFrame(generation: generation)
-            return
+        let complete = missing == 0
+        let centreValid = temps[centerIndex].isFinite
+        if complete {
+            rgbCamera.observeMotion(temperatures: temps, rotation: turn, arrival: capture.frameArrivalTime)
+        } else {
+            rgbCamera.clearIRSnapshot()
         }
-        rgbCamera.observeMotion(temperatures: temps, rotation: turn, arrival: capture.frameArrivalTime)
 
         let extremes = ThermalProcessor.extremes(temps)
-        let centerIndex = (fh / 2) * fw + fw / 2
 
         // Objects with their own emissivity need their own table; build one
         // per distinct value rather than per object.
         var perEmissivity: [Double: [Double]] = [:]
         let items = measurements.items
         for m in items {
-            guard let e = m.emissivity, perEmissivity[e] == nil else { continue }
+            guard !empirical, let e = m.emissivity, perEmissivity[e] == nil else { continue }
             guard let t = ThermalDecoder.temperatureTable(
                     meta: meta, shutterOffset: calibration.shutterOffset,
                     emissivity: e, range: measurementRange,
@@ -751,6 +1135,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         var moves: [(name: String, dx: Int, dy: Int)] = []
         var untrackable: [String] = []
         for m in items where m.tracked {
+            if !complete && !results.contains(where: { $0.0.id == m.id }) { continue }
             let c = m.centre
             if tracker.isTracking(m.name) {
                 if let d = tracker.follow(m.name, centreX: c.x, centreY: c.y,
@@ -766,14 +1151,24 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         }
         let lostTracks = tracker.lost
 
+        var compared: [String: Double] = [:]
+        for (m, r) in results where !(m.tracked && lostTracks.contains(m.name)) {
+            compared[m.name] = TemperatureComparison.value(m, r)
+        }
+        frameLock.lock()
+        let comparisons = comparison.update(compared, at: ProcessInfo.processInfo.systemUptime)
+        comparisonValues = compared
+        lastComparisons = comparisons.readings
+        frameLock.unlock()
+
         // Trend history. A spot contributes its own value, an area its
         // average; with nothing placed, the centre is plotted so the chart
         // still shows something useful.
         let now = CFAbsoluteTimeGetCurrent()
         var live = Set<String>()
-        if showMax { history.append(extremes.maxValue, for: "Max", at: now); live.insert("Max") }
-        if showMin { history.append(extremes.minValue, for: "Min", at: now); live.insert("Min") }
-        if showCentre { history.append(temps[centerIndex], for: "Centre", at: now); live.insert("Centre") }
+        if showMax && complete { history.append(extremes.maxValue, for: "Max", at: now); live.insert("Max") }
+        if showMin && complete { history.append(extremes.minValue, for: "Min", at: now); live.insert("Min") }
+        if showCentre && centreValid { history.append(temps[centerIndex], for: "Centre", at: now); live.insert("Centre") }
         for (m, r) in results {
             history.append(r.average, for: m.name, at: now)
             live.insert(m.name)
@@ -782,9 +1177,9 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
 
         // Snapshot for the CSV logger, which samples on its own timer.
         var row: [String: Double] = [:]
-        if showMax { row["Max"] = extremes.maxValue }
-        if showMin { row["Min"] = extremes.minValue }
-        if showCentre { row["Centre"] = temps[centerIndex] }
+        if showMax && complete { row["Max"] = extremes.maxValue }
+        if showMin && complete { row["Min"] = extremes.minValue }
+        if showCentre && centreValid { row["Centre"] = temps[centerIndex] }
         for (m, r) in results {
             if m.kind == .spot {
                 row[m.name] = r.average
@@ -794,6 +1189,8 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                 row["\(m.name)_max"] = r.maxValue
             }
         }
+
+        for (name, reading) in comparisons.readings { row["\(name)_dT"] = reading.delta }
 
         var sparklines: [String: [Double]] = [:]
         if chartPosition == .inline {
@@ -807,7 +1204,21 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             : []
         let scaleMin = manualRange ? manualMin : extremes.minValue
         let scaleMax = manualRange ? manualMax : extremes.maxValue
-        let normalized = ThermalProcessor.normalize(temps, from: scaleMin, to: scaleMax)
+        let detailEnhanced = complete && enhancesDetail
+        var frameBuilding = activeBuilding
+        var normalized: [UInt8]
+        let toneCurve: ToneCurve?
+        if complete {
+            (normalized, toneCurve) = enhancer.normalize(enhancer.process(temps, width: fw, height: fh),
+                                                         from: scaleMin, to: scaleMax)
+        } else {
+            // A masked pixel must not enter spatial/temporal display filters.
+            frameBuilding?.showsIsotherms = false
+            enhancer.reset()
+            normalized = ThermalProcessor.normalize(temps, from: scaleMin, to: scaleMax)
+            toneCurve = nil
+        }
+        if frameBuilding?.reversesColours == true { normalized = normalized.map { 255 - $0 } }
 
         var note: String?
         if recorder.isRecordingVideo { note = "REC" }
@@ -820,7 +1231,8 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         }
 
         let rgb = rgbCamera.pair(at: capture.frameArrivalTime, rotation: turn)
-        let frame = ThermalRenderer.Frame(
+        let nucDrift = calibration.referenceFPA.map { meta.fpaC - $0 }
+        var frame = ThermalRenderer.Frame(
             temperatures: temps,
             normalized: normalized,
             imageWidth: fw,
@@ -828,7 +1240,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             extremes: extremes,
             centerTemp: temps[centerIndex],
             palette: palette,
-            calibrationNote: calibrationNote,
+            calibrationNote: calibrationNote(meta, missing: missing),
             scaleMin: scaleMin,
             scaleMax: scaleMax,
             measurements: results,
@@ -836,23 +1248,35 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             isothermAbove: isothermAbove,
             isothermBelow: isothermBelow,
             recordingNote: note,
-            showsMax: showMax,
-            showsMin: showMin,
-            showsCentre: showCentre,
+            showsMax: showMax && complete,
+            showsMin: showMin && complete,
+            showsCentre: showCentre && centreValid,
             changes: changes,
             lostTracks: lostTracks,
             rgbImage: rgb.image,
             rgbAlignment: rgb.alignment,
-            fusionNote: rgb.note)
+            fusionNote: rgb.note,
+            detailEnhanced: detailEnhanced,
+            toneCurve: toneCurve,
+            building: frameBuilding,
+            comparisons: comparisons.readings)
+        if complete { upscaler.apply(to: &frame, rotation: turn) }
 
         let tBeforeRender = CFAbsoluteTimeGetCurrent()
         guard let image = ThermalRenderer.render(frame) else { return }
         let tRendered = CFAbsoluteTimeGetCurrent()
 
         frameLock.lock()
-        lastCalibrationSample = Calibration.Sample(raw: smoothed[centerIndex], meta: meta)
-        lastCalibrationTime = Date()
+        if smoothed[centerIndex].isFinite { diagnostic.centreCount = smoothed[centerIndex] }
+        if centreValid { diagnostic.centreC = temps[centerIndex] }
+        snapshot = diagnostic
+        if !empirical {
+            referenceWindow.append(Calibration.Sample(raw: smoothed[centerIndex], meta: meta),
+                                   temperature: temps[centerIndex], time: capture.frameArrivalTime)
+            lastCalibrationTime = Date()
+        }
         lastImage = image
+        lastFrame = (frame, turn)
         lastTemps = temps
         lastResults = results
         lastLogRow = row
@@ -883,17 +1307,28 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                                       + "contrast and track it again.")
                 self.syncTrackButton()
             }
+            if !comparisons.started.isEmpty {
+                self.setCaptureStatus("ΔT alarm: " + comparisons.started.joined(separator: ", "))
+                if self.comparisonSound { NSSound.beep() }
+            }
             self.imageView.image = image
-            self.setStatus(String(format: "min %.1fC   centre %.1fC   max %.1fC   %@",
-                                  extremes.minValue, frame.centerTemp, extremes.maxValue,
-                                  self.publishToVirtualCam
-                                      ? "virtual camera: \(self.virtualCam.framesPublished) frames"
-                                      : "virtual camera: off"))
+            if complete {
+                self.setStatus(String(format: "min %.1fC   centre %.1fC   max %.1fC   %@",
+                                      extremes.minValue, temps[centerIndex], extremes.maxValue,
+                                      self.publishToVirtualCam
+                                          ? "virtual camera: \(self.virtualCam.framesPublished) frames"
+                                          : "virtual camera: off"))
+            } else {
+                let centre = centreValid ? String(format: "%.1f°C", temps[centerIndex]) : "—"
+                self.setStatus("Empirical · centre \(centre) · hatched pixels unavailable · global min/max withheld")
+            }
             if !self.chartView.isHidden {
                 self.chartView.series = self.history.snapshot()
             }
             if Date().timeIntervalSince(self.lastTableReload) > 0.2 {
                 self.lastTableReload = Date()
+                self.updateBuildingResult()
+                if let nucDrift { self.showNUC(NUCAdvice(drift: nucDrift, previous: self.nucAdvice)) }
                 let selected = self.table.selectedRow
                 self.table.reloadData()
                 if selected >= 0 && selected < self.measurements.items.count {
@@ -903,11 +1338,30 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         }
     }
 
+    /// Colours every NUC button and explains why next to the one in the inspector.
+    func showNUC(_ advice: NUCAdvice) {
+        guard advice != nucAdvice || nucInfo.stringValue.isEmpty else { return }
+        nucAdvice = advice
+        for button in nucButtons + [toolbarNUC].compactMap({ $0 }) { advice.apply(to: button) }
+        nucInfo.stringValue = advice.text
+        nucInfo.textColor = advice.colour ?? .secondaryLabelColor
+    }
+
     /// What the overlay says about how much the numbers can be trusted.
-    private var calibrationNote: String {
+    private func calibrationNote(_ meta: ThermalDecoder.Metadata, missing: Int) -> String {
+        if empirical, let profile {
+            let span = String(format: "Empirical · %.1f…%.1f°C", profile.points[0].celsius, profile.points[2].celsius)
+            if missing > 0 { return span + " · \(missing) masked · no global extrema" }
+            return span + String(format: " · checks %+.1f / %+.1f°C · fixed material",
+                                 profile.checkErrors[0], profile.checkErrors[1])
+        }
         if measurementRange == .high && !calibration.hasTwoPoint {
             return "HIGH RANGE NOT CALIBRATED - temperatures are not valid, "
                 + "use Calibrate with Two References"
+        }
+        if let fpa = calibration.referenceFPA, abs(meta.fpaC - fpa) >= NUCAdvice.dueDrift {
+            return String(format: "Sensor drift %+.1f°C • repeat NUC (⌘R)%@", meta.fpaC - fpa,
+                          calibration.isCalibrated ? "" : " • uncalibrated")
         }
         if calibration.isCalibrated {
             return String(format: "calibrated (offset %.1f)", calibration.shutterOffset)
@@ -930,10 +1384,11 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         else { DispatchQueue.main.async { self.captureStatus.stringValue = text; self.syncToolbar() } }
     }
 
-    private func currentFrame() -> (CGImage, [Double])? {
+    // Capture the image, mask, temperatures and orientation under the same lock.
+    private func currentFrame() -> (image: CGImage, frame: ThermalRenderer.Frame, rotation: ImageRotation)? {
         frameLock.lock(); defer { frameLock.unlock() }
-        guard let image = lastImage else { return nil }
-        return (image, lastTemps)
+        guard let image = lastImage, let last = lastFrame else { return nil }
+        return (image, last.frame, last.rotation)
     }
 
     // MARK: - Image actions
@@ -1039,6 +1494,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         // has to be taken again deliberately.
         tracker.stopAll()
         changeDetector.reset()
+        enhancer.reset()
         table.reloadData()
         setStatus("IR rotation \(rotation.displayName) · RGB orientation unchanged. Check camera alignment.")
     }
@@ -1100,10 +1556,172 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                   : "New-spot detection off.")
     }
 
+    @objc func toggleNoiseReduction(_ sender: Any?) {
+        enhancer.reducesNoise.toggle()
+        syncWorkspace()
+    }
+
+    @objc func toggleDetail(_ sender: Any?) {
+        enhancer.enhancesDetail.toggle()
+        syncWorkspace()
+    }
+
+    @objc func toggleAutoContrast(_ sender: Any?) {
+        enhancer.autoContrast.toggle()
+        syncWorkspace()
+    }
+
+    /// From the sidebar list or the View menu.
+    @objc func selectUpscaling(_ sender: Any?) {
+        let index = (sender as? NSPopUpButton)?.indexOfSelectedItem ?? (sender as? NSMenuItem)?.tag ?? 0
+        let network = SuperResolution.Network(rawValue: index) ?? .off
+        if network != upscaling {
+            upscaler.select(network)
+            setCaptureStatus(network == .off ? "AI upscaling off." : "Loading \(network.displayName)…")
+        }
+        syncWorkspace()
+    }
+
+    // MARK: - Building workspace
+
+    @objc private func buildingChanged(_ sender: Any?) { updateBuilding() }
+
+    /// What the next frame will use; nil outside the Building workspace.
+    var activeBuilding: BuildingAnalysis? {
+        frameLock.lock(); defer { frameLock.unlock() }
+        return buildingActive ? building : nil
+    }
+
+    /// Leaving the Building workspace switches all of it off, so it cannot
+    /// colour the picture of something it does not apply to.
+    private func updateBuilding() {
+        func number(_ field: NSTextField, _ range: ClosedRange<Double>) -> Double? {
+            Double(field.stringValue.replacingOccurrences(of: ",", with: ".")).flatMap { range.contains($0) ? $0 : nil }
+        }
+        var next = BuildingAnalysis()
+        next.view = .init(rawValue: buildingView.indexOfSelectedItem) ?? .picture
+        next.indoor = number(buildingIndoor, 0...50)
+        next.outdoor = number(buildingOutdoor, -50...50)
+        next.humidity = number(buildingHumidity, 1...100)
+        next.minimumFactor = number(buildingLimit, 0.1...1) ?? 0.72
+        next.showsIsotherms = buildingIsotherms.state == .on
+        next.isothermStep = number(buildingStep, 0.2...50) ?? 1
+        frameLock.lock()
+        building = next
+        buildingActive = workspace?.mode == .building
+        frameLock.unlock()
+        updateBuildingResult()
+    }
+
+    /// The selected measurement, or the whole picture when none is.
+    private func updateBuildingResult() {
+        frameLock.lock()
+        let active = buildingActive, building = building, results = lastResults, temps = lastTemps
+        frameLock.unlock()
+        guard active else { return }
+        var lines: [String] = []
+        if let problem = building.problem { lines.append(problem) }
+        else if building.view == .factor, let indoor = building.indoor, let outdoor = building.outdoor,
+                indoor - outdoor < BuildingAnalysis.goodDifference {
+            lines.append("Less than 10 °C between inside and outside: unreliable.")
+        }
+        let items = measurements.items, row = table.selectedRow
+        if items.indices.contains(row) {
+            if let result = results.first(where: { $0.0.name == items[row].name })?.1 {
+                lines.append(building.summary(result.minValue, of: items[row].name))
+            } else { lines.append("Selected measurement unavailable.") }
+        } else if temps.allSatisfy({ $0.isFinite }), let coldest = temps.min() {
+            lines.append(building.summary(coldest, of: "the picture"))
+        } else if !temps.isEmpty {
+            lines.append("Partial frame. Select a measurement within the calibrated span.")
+        }
+        let text = lines.joined(separator: "\n")
+        guard buildingResult.stringValue != text else { return }
+        buildingResult.stringValue = text
+        workspace?.needsLayout = true
+    }
+
+    // MARK: - Temperature comparison
+
+    /// Rebuilds the reference list from the objects that exist now.
+    private func syncComparison() {
+        frameLock.lock()
+        let reference = comparison.reference, hasBaseline = comparison.hasBaseline
+        frameLock.unlock()
+        comparisonPicker.removeAllItems()
+        comparisonPicker.addItem(withTitle: "Compare: off")
+        comparisonPicker.addItems(withTitles: measurements.items.map(\.name))
+        if hasBaseline { comparisonPicker.addItem(withTitle: "Saved baseline") }
+        switch reference {
+        case .off: comparisonPicker.selectItem(at: 0)
+        case .object(let name): comparisonPicker.selectItem(withTitle: name)
+        case .baseline: comparisonPicker.selectItem(withTitle: "Saved baseline")
+        }
+    }
+
+    @objc private func comparisonChanged(_ sender: NSPopUpButton) {
+        let index = sender.indexOfSelectedItem
+        let items = measurements.items
+        frameLock.lock()
+        comparison.reference = index <= 0 ? .off
+            : index <= items.count ? .object(items[index - 1].name) : .baseline
+        lastComparisons = [:]
+        frameLock.unlock()
+        table.reloadData()
+    }
+
+    @objc private func comparisonLimitChanged(_ sender: Any?) {
+        let value = Double(comparisonField.stringValue.replacingOccurrences(of: ",", with: ".")) ?? 5
+        let limit = value.isFinite ? max(0.2, value) : 5
+        frameLock.lock(); comparison.threshold = limit; frameLock.unlock()
+        comparisonField.stringValue = String(format: "%.1f", limit)
+    }
+
+    @objc private func toggleComparisonSound(_ sender: NSButton) {
+        comparisonSound = sender.state == .on
+    }
+
+    @objc private func saveComparisonBaseline(_ sender: Any?) {
+        frameLock.lock()
+        let values = comparisonValues
+        if !values.isEmpty { comparison.saveBaseline(values) }
+        frameLock.unlock()
+        setCaptureStatus(values.isEmpty
+            ? "Nothing to save: place a measurement and wait for a live reading."
+            : "ΔT baseline saved for " + values.keys.sorted().joined(separator: ", ") + ".")
+        syncComparison()
+    }
+
+    /// A NUC, range change or calibration shifts every reading, which would
+    /// look like the scene having changed.
+    private func invalidateBaseline() {
+        frameLock.lock()
+        let had = comparison.hasBaseline
+        comparison.clearBaseline()
+        frameLock.unlock()
+        guard had else { return }
+        setCaptureStatus("ΔT baseline cleared: the sensor or its calibration changed. Save it again.")
+        syncComparison()
+    }
+
+    /// Call with frameLock held.
+    private func clearComparisonReadings() {
+        comparison.resetAlarms()
+        comparisonValues = [:]
+        lastComparisons = [:]
+    }
+
     /// Checkmarks in the menus, so the menu is the readout for these settings
     /// now that they have no on-screen control.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(selectEngine(_:)):
+            item.state = item.tag == (empirical ? 1 : 0) ? .on : .off
+            return canSwitchEngine
+        case #selector(buildProfile(_:)):
+            return isIRRunning && canSwitchEngine
+        case #selector(verifyProfile(_:)):
+            return empirical && isIRRunning && canSwitchEngine
         case #selector(selectPalette(_:)):
             item.state = item.tag == palette.rawValue ? .on : .off
         case #selector(selectChartPosition(_:)):
@@ -1118,6 +1736,14 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             return virtualCam.isAvailable
         case #selector(toggleChangeDetection(_:)):
             item.state = detectChanges ? .on : .off
+        case #selector(toggleNoiseReduction(_:)):
+            item.state = reducesNoise ? .on : .off
+        case #selector(toggleDetail(_:)):
+            item.state = enhancesDetail ? .on : .off
+        case #selector(toggleAutoContrast(_:)):
+            item.state = autoContrast ? .on : .off
+        case #selector(selectUpscaling(_:)):
+            item.state = item.tag == upscaling.rawValue ? .on : .off
         case #selector(selectDragTool(_:)):
             item.state = item.tag == dragTool.rawValue ? .on : .off
         case #selector(selectRange(_:)):
@@ -1149,14 +1775,24 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     @objc private func removeMeasurement(_ sender: Any?) {
         let row = table.selectedRow
         guard measurements.items.indices.contains(row) else { return }
-        tracker.stop(measurements.items[row].name)
+        let name = measurements.items[row].name
+        tracker.stop(name)
         measurements.remove(at: row)
+        frameLock.lock(); comparison.forget(name); frameLock.unlock()
+        syncComparison()
         table.reloadData()
         syncTrackButton()
     }
 
     @objc private func clearMeasurements(_ sender: Any?) {
         measurements.removeAll()
+        // Numbering starts again, so a saved "Ar1" would mean another object.
+        frameLock.lock()
+        comparison.clearBaseline()
+        comparison.reference = .off
+        clearComparisonReadings()
+        frameLock.unlock()
+        syncComparison()
         tracker.stopAll()
         history.clear()
         table.reloadData()
@@ -1179,6 +1815,9 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             setCaptureStatus("Emissivity must be between 0.01 and 1.0.")
             return
         }
+        let name = measurements.items[row].name
+        frameLock.lock(); comparison.dropSaved(name); frameLock.unlock()
+        syncComparison()
         table.reloadData()
     }
 
@@ -1189,14 +1828,30 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     }
 
     @objc func savePhoto(_ sender: Any?) {
-        guard let (image, temps) = currentFrame() else {
+        guard let last = currentFrame() else {
             setCaptureStatus("No frame to save yet.")
             return
         }
+        if upscaling.photoOnly, upscaler.isReady, last.frame.temperatures.allSatisfy({ $0.isFinite }) {
+            setCaptureStatus("Upscaling the photo…")
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                var frame = last.frame
+                frame.upscaled = self.upscaler.process(frame.normalized, rotation: last.rotation, photo: true)
+                let redrawn = ThermalRenderer.render(frame) ?? last.image
+                DispatchQueue.main.async {
+                    self.writePhoto(redrawn, temps: frame.temperatures, width: frame.imageWidth, height: frame.imageHeight)
+                }
+            }
+            return
+        }
+        writePhoto(last.image, temps: last.frame.temperatures,
+                   width: last.frame.imageWidth, height: last.frame.imageHeight)
+    }
+
+    private func writePhoto(_ image: CGImage, temps: [Double], width: Int, height: Int) {
         do {
-            let url = try recorder.savePhoto(image, temperatures: temps,
-                                             width: frameSize.width,
-                                             height: frameSize.height)
+            let url = try recorder.savePhoto(image, temperatures: temps, width: width, height: height)
             setCaptureStatus("Saved \(url.lastPathComponent)"
                              + (recorder.savesCSV ? " (+ CSV)" : ""))
         } catch {
@@ -1251,7 +1906,10 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         setCaptureStatus("Time-lapse: every \(Int(seconds))s for \(Int(minutes)) min "
                          + "(~\(expected) shots).")
         recorder.startInterval(every: seconds, forMinutes: minutes,
-                               frame: { [weak self] in self?.currentFrame() },
+                               frame: { [weak self] in
+            guard let last = self?.currentFrame() else { return nil }
+            return (last.image, last.frame.temperatures, last.frame.imageWidth, last.frame.imageHeight)
+        },
                                onShot: { [weak self] n in
             guard let self else { return }
             let left = Int(self.recorder.intervalRemaining)
@@ -1305,28 +1963,69 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
 
     // MARK: - Calibration
 
-    private func rejectTemperatureFrame(generation: UUID) {
+    @objc func saveRadiometry(_ sender: Any?) {
+        frameLock.lock(); let frame = snapshot; frameLock.unlock()
+        guard let frame else { setStatus("No sensor frame available yet."); return }
+        do {
+            let folder = Recorder.outputDirectory
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("radiometry-\(UUID().uuidString).json")
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(frame).write(to: url, options: .atomic)
+            setStatus("Saved raw thermal data and camera metadata in " + url.lastPathComponent)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            setStatus("Snapshot failed: " + error.localizedDescription)
+        }
+    }
+
+    private func clearReadings() {
         frameLock.lock()
-        lastCalibrationSample = nil
+        referenceWindow = Calibration.Window()
         lastImage = nil
+        lastFrame = nil
         lastTemps = []
         lastResults = []
         lastLogRow = [:]
+        clearComparisonReadings()
         frameLock.unlock()
+    }
+
+    private func rejectTemperatureFrame(generation: UUID,
+        reason: String = "Temperature unavailable: invalid sensor data or measurement parameters.") {
+        clearReadings()
+        virtualCam.clear()
+        rgbCamera.clearIRSnapshot()
+        enhancer.reset()
+        changeDetector.reset()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isCurrentCapture(generation) else { return }
-            self.setStatus("Temperature unavailable: invalid sensor data or measurement parameters.")
+            self.imageView.image = nil
+            self.imageView.emptyMessage = reason
+            self.updateBuildingResult()
+            self.table.reloadData()
+            self.setStatus(reason)
         }
     }
 
     private func calibrationSample() -> Calibration.Sample? {
+        guard !nucInProgress, calibration.reference != nil else {
+            setStatus("Complete NUC (⌘R) before temperature calibration.")
+            return nil
+        }
         frameLock.lock()
         defer { frameLock.unlock() }
         guard Date().timeIntervalSince(lastCalibrationTime) < 2 else { return nil }
-        return lastCalibrationSample
+        guard let sample = referenceWindow.stable else {
+            setStatus("Hold the centre on a steady target (five readings within 1°C) and retry.")
+            return nil
+        }
+        return sample
     }
 
     @objc func calibrateTemperature(_ sender: Any?) {
+        guard !empirical else { setStatus("Choose Standard to adjust standard calibration."); return }
         guard calibrationSample() != nil else { return }
         let alert = NSAlert()
         alert.messageText = "Calibrate against a known temperature"
@@ -1355,9 +2054,12 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             setStatus("Calibration did not converge. Check the reference temperature and try again.")
             return
         }
-        calibration.shutterOffset = offset
+        capture.betweenFrames {
+            calibration.shutterOffset = offset
+            calibration.markCalibrated()
+        }
+        invalidateBaseline()
         referenceTemp = known
-        calibration.markCalibrated()
         setStatus(String(format: "Calibrated: centre = %.1fC (shutter offset %.2f)",
                          known, calibration.shutterOffset))
     }
@@ -1369,6 +2071,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     /// the wrong *span* as well, and nothing you do to a single offset will
     /// stretch it, so two points are needed: they give scale and bias exactly.
     @objc func calibrateTwoPoint(_ sender: Any?) {
+        guard !empirical else { setStatus("Choose Standard to adjust standard calibration."); return }
         guard calibrationSample() != nil else { return }
 
         func ask(_ which: String, _ hint: String) -> (sample: Calibration.Sample, temp: Double)? {
@@ -1403,7 +2106,8 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                       + "to warm. Check the targets and let the camera settle, then try again.")
             return
         }
-        calibration.setTwoPoint(scale: fit.scale, bias: fit.bias)
+        capture.betweenFrames { calibration.setTwoPoint(scale: fit.scale, bias: fit.bias) }
+        invalidateBaseline()
         setStatus(String(format: "Two-point calibration: scale %.4f, bias %.1f "
                          + "(from %.1fC and %.1fC).", fit.scale, fit.bias, cold.temp, hot.temp))
     }
@@ -1416,28 +2120,30 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
     /// the reference too early yields a reference full of real scene, which
     /// then gets subtracted out of every later frame.
     @objc func runNUC(_ sender: Any?) {
+        guard !empirical || canSwitchEngine else { setStatus("Stop recording or logging before NUC."); return }
         guard isIRRunning, !nucInProgress else { return }
-        frameLock.lock(); let generation = captureGeneration; frameLock.unlock()
-        // Replace and drain the normal callback before changing calibration state.
         capture.onFrame = nil
+        discardProfile()
+        frameLock.lock()
+        captureGeneration = UUID()
+        let generation = captureGeneration
+        snapshot = nil
+        frameLock.unlock()
+        clearReadings()
+        enhancer.reset()
+        invalidateBaseline()
+        table.reloadData()
+        virtualCam.clear()
+        imageView.image = nil
+        imageView.emptyMessage = "Recalibrating sensor…"
         nucInProgress = true
-        setStatus("Recalibrating sensor — closing shutter…")
-
-        var collected: [[UInt16]] = []
+        setStatus("Recalibrating sensor — keep a scene with thermal contrast in view.")
+        showNUC(.running)
         let lock = NSLock()
-        var settledFrames = 0
+        var sequence = ShutterSequence()
         capture.onFrame = { raw in
             lock.lock(); defer { lock.unlock() }
-            let image = Array(raw[0..<(ThermalCapture.width * ThermalCapture.imageHeight)])
-            let mean = image.reduce(0.0) { $0 + Double($1) } / Double(image.count)
-            let variance = image.reduce(0.0) { $0 + pow(Double($1) - mean, 2) } / Double(image.count)
-            // Flat frame => shutter is genuinely closed.
-            if sqrt(variance) < 6.0 {
-                settledFrames += 1
-                if settledFrames > 3 && collected.count < 15 { collected.append(raw) }
-            } else {
-                settledFrames = 0
-            }
+            sequence.observe(raw, at: ProcessInfo.processInfo.systemUptime)
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1445,19 +2151,35 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
             for _ in 0..<40 {
                 // The generation check and USB command are atomic with OFF,
                 // so a cancelled NUC cannot close the shutter on a new run.
-                guard self.closeShutter(for: generation) else { return }
+                lock.lock(); let ready = sequence.ready; lock.unlock()
+                if !ready { Thread.sleep(forTimeInterval: 0.25); continue }
+                guard self.closeShutter(for: generation) else { break }
+                lock.lock()
+                sequence.didCloseCommand(at: ProcessInfo.processInfo.systemUptime)
+                lock.unlock()
                 Thread.sleep(forTimeInterval: 0.25)
-                lock.lock(); let enough = collected.count >= 15; lock.unlock()
+                lock.lock(); let enough = sequence.full; lock.unlock()
                 if enough { break }
             }
 
-            lock.lock(); let frames = collected; lock.unlock()
-
-            // Let the shutter physically reopen before resuming the view.
-            Thread.sleep(forTimeInterval: 2.0)
+            lock.lock()
+            sequence.release()
+            let samples = sequence.samples
+            lock.unlock()
+            var reopened = false
+            if samples.count >= 5 {
+                for _ in 0..<100 {
+                    guard self.isCurrentCapture(generation) else { return }
+                    Thread.sleep(forTimeInterval: 0.1)
+                    lock.lock(); reopened = sequence.reopened; lock.unlock()
+                    if reopened { break }
+                }
+            }
+            let frames = reopened ? samples : []
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isCurrentCapture(generation) else { return }
                 self.capture.onFrame = nil
+                self.calibration.clearReference()
                 let result = self.calibration.buildReference(from: frames)
                 self.nucInProgress = false
                 self.capture.onFrame = { [weak self] raw in
@@ -1466,7 +2188,9 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
 
                 let note: String
                 if frames.isEmpty {
-                    note = "Sensor recalibration failed: shutter never settled."
+                    note = (samples.count < 5 ? "No stable shutter closure." : "Shutter reopening not confirmed.")
+                        + " Aim at a scene with thermal contrast and retry NUC (⌘R)."
+                    self.imageView.emptyMessage = note
                 } else if result.applied {
                     note = "Sensor recalibrated (\(result.deadCount) dead pixels corrected)."
                 } else if result.deadCount > 0 {
@@ -1476,6 +2200,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
                     note = "Sensor recalibrated."
                 }
                 self.setStatus(note)
+                self.showNUC(frames.isEmpty ? .missing : .fine(0))
             }
         }
     }
@@ -1498,6 +2223,7 @@ extension ThermalViewController: NSTableViewDataSource, NSTableViewDelegate {
                    row: Int) -> NSView? {
         frameLock.lock()
         let results = lastResults
+        let comparisons = lastComparisons
         frameLock.unlock()
         guard measurements.items.indices.contains(row) else { return nil }
         let m = measurements.items[row]
@@ -1511,12 +2237,16 @@ extension ThermalViewController: NSTableViewDataSource, NSTableViewDelegate {
         case "min":  text = r.map { String(format: "%.1f", $0.minValue) } ?? "-"
         case "avg":  text = r.map { String(format: "%.1f", $0.average) } ?? "-"
         case "max":  text = r.map { String(format: "%.1f", $0.maxValue) } ?? "-"
+        case "delta": text = comparisons[m.name].map { String(format: "%+.1f", $0.delta) } ?? "—"
         case "emis": text = m.emissivity.map { String(format: "%.2f", $0) } ?? "—"
         default:     text = ""
         }
 
         let field = NSTextField(labelWithString: text)
         field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        if tableColumn?.identifier.rawValue == "delta", comparisons[m.name]?.alarm == true {
+            field.textColor = .systemRed
+        }
         field.alignment = tableColumn?.identifier.rawValue == "name" ? .left : .right
         return field
     }

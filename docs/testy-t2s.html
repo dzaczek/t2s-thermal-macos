@@ -1,0 +1,41 @@
+<!doctype html><html lang="pl"><meta charset="utf-8"><title>T2S+ • Karta testów</title>
+<style>
+*{box-sizing:border-box}body{max-width:920px;margin:32px auto;padding:0 24px;color:#142d3c;font:15px/1.45 -apple-system,sans-serif}h1{font-size:30px;margin:6px 0}h2{font-size:20px;margin:20px 0 6px}header{border-top:5px solid #08786d;padding-top:12px}small,output{color:#08665d;font-weight:600}p{margin:6px 0 10px}table{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed}th,td{border:1px solid #b6c8ce;padding:5px;text-align:left}th{background:#e8f4f3}td:first-child,th:first-child{width:23%}td:last-child,th:last-child{width:31%}input,textarea{width:100%;font:inherit;border:0;background:#f6fafb;color:inherit;padding:4px}button{background:#08665d;color:white;border:0;padding:10px 14px;border-radius:8px;font:inherit;cursor:pointer}nav{margin:15px 0}section{margin-top:32px}textarea{border:1px solid #b6c8ce;height:75px}
+@page{size:A4;margin:14mm}@media print{body{margin:0;padding:0;font-size:12px}nav{display:none}section{break-before:page;margin:0}table{font-size:12px}td{height:30px}h2{font-size:17px}input,textarea{background:white}tr{break-inside:avoid}}
+</style>
+<header><small>T2S+　/　macOS　 •　01　 TEMPERATURA</small><h1>Karta testów kamery</h1></header>
+<nav><button onclick="window.print()">Drukuj / zapisz PDF</button> <button onclick="save()">Pobierz wyniki CSV</button><p>Wpisuj temperatury w °C. Przed zamknięciem pobierz wyniki. Formularz nie zapisuje ich automatycznie.</p></nav>
+<label>Data, wersja aplikacji, kamera i temperatura otoczenia<input id="session" placeholder="Nazwa sesji"></label>
+<h2>1. Rozgrzewanie bez ręcznej kalibracji</h2>
+<p>Wysuń obraz DMG po skopiowaniu aplikacji do Aplikacji. Podłącz T2S+ i uruchom aplikację. Wybierz zakres do 120°C. Podczas automatycznej korekcji matrycy (NUC) trzymaj kamerę nieruchomo przed sceną z kontrastem cieplnym. W razie błędu powtórz przez <b>⌘R</b>.</p>
+<p>Ustaw duży matowy cel około 1 m od kamery. Mierz sondą temperaturę powierzchni tuż obok celownika. Nie używaj jeszcze ⌘K. Odnotuj ewentualną zapisaną kalibrację. Przy każdym pomiarze wybierz <b>Camera → Save Radiometry Snapshot</b> i zanotuj nazwę JSON.</p>
+<div id="warm"></div>
+<h2>2. Porównanie różnych temperatur</h2>
+<p>Naklej matową czarną taśmę na zewnętrzną stronę pojemników z wodą. Poczekaj na ustabilizowanie temperatury. Mierz powierzchnię taśmy, nie wodę. Błąd to wskazanie kamery minus temperatura sondy.</p>
+<div id="before"></div>
+<section><header><small>T2S+　/　macOS　 •　02　 KALIBRACJA I RGB</small><h2>3. Kalibracja i powtarzalność</h2></header>
+<p>Po rozgrzaniu wyceluj w matową powierzchnię pokojową. Po pięciu stabilnych odczytach naciśnij <b>⌘K</b> i wpisz temperaturę z sondy. Ponownie zmierz wszystkie cele. Na koniec zmierz ten sam cel przed i po <b>⌘R</b>, a następnie po restarcie i ponownym rozgrzaniu.</p>
+<div id="after"></div>
+<h2>4. Dopasowanie zwykłej kamery RGB</h2>
+<ol><li>Zamocuj obie kamery nieruchomo. Ustaw płaską planszę na wysokości badanego obiektu. Wybierz 6–10 szczegółów widocznych w obu obrazach, przy brzegach i w środku.</li>
+<li>Otwórz <b>IR + RGB → Setup</b>. Wybierz kamerę, kliknij <b>Start RGB</b> i ustaw niezależnie orientacje obu obrazów.</li>
+<li>Wybierz <b>Flat surface → Calibrate plane… → Freeze pair</b>. Zaznacz te same miejsca w tej samej kolejności na obu obrazach. Zostaw kilka szczegółów do niezależnego sprawdzenia.</li>
+<li>Kliknij <b>Preview plane</b>. Jeśli para jest pomarańczowa, sprawdź jej numer i przeciągnij błędny punkt. Sprawdź kontury również poza oznaczonymi punktami. Cztery pary mogą dać zerowy błąd mimo złego dopasowania.</li>
+<li>Zapisz profil przez <b>Save plane profile</b>. Sprawdź <b>Blend 50%</b> i zrób zrzut ekranu. Po restarcie sprawdź, czy profil się zachował.</li></ol>
+<label>Liczba par, RMS i największy błąd w pikselach IR, zgodność w centrum i na brzegach<input id="rgb"></label>
+<label>Uwagi, dryf, zmiany po NUC, nazwy zrzutów ekranu<textarea id="notes"></textarea></label>
+<p>Do analizy zachowaj wyniki, pliki JSON i zrzuty ekranu. JSON zawiera obraz termiczny i metadane urządzenia. Test nie potwierdza dokładności zakresu do 450°C.</p></section>
+<script>
+const targets=['Zimny cel','Pokojowy','Ciepły cel','Cieplejszy cel'], rows=[];
+for(const [id,stage,labels] of [['warm','Rozgrzewanie',[0,1,3,5,10,15].map(n=>n+' min')],['before','Przed ⌘K',targets],['after','Po ⌘K',[...targets,'Przed NUC','Po NUC','Po restarcie']]]){
+const t=document.createElement('table');document.getElementById(id).append(t);
+t.innerHTML='<thead><tr><th>'+stage+'</th><th>Sonda °C</th><th>Kamera °C</th><th>Błąd °C</th><th>Plik JSON / uwagi</th></tr></thead><tbody></tbody>';
+for(const name of labels){const r=t.tBodies[0].insertRow();r.insertCell().textContent=name;
+function field(label){const f=document.createElement('input');f.setAttribute('aria-label',stage+' '+name+' '+label);r.insertCell().append(f);return f}
+const a=field('sonda'),b=field('kamera'),out=document.createElement('output');r.insertCell().append(out);const file=field('plik');
+r.oninput=()=>{const v=[a,b].map(x=>x.value.trim().replace(',','.'));out.value=v.every(x=>x!==''&&Number.isFinite(Number(x)))?(v[1]-v[0]).toFixed(2).replace('.',','):''};
+rows.push(()=>[stage,name,a.value,b.value,out.value,file.value])}}
+function save(){const data=[['Sesja',document.getElementById('session').value],['Etap','Cel','Sonda °C','Kamera °C','Błąd °C','JSON'],...rows.map(f=>f()),['RGB',document.getElementById('rgb').value],['Uwagi',document.getElementById('notes').value]];
+const csv=data.map(row=>row.map(x=>'"'+x.replaceAll('"','""')+'"').join(';')).join('\r\n');
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.download='T2S-wyniki.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+</script></html>
