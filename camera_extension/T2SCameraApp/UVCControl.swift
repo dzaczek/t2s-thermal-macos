@@ -15,10 +15,25 @@ import IOKit.usb.IOUSBLib
 /// The Python prototype shells out to the vendored `uvc-util` binary for this
 /// because pyusb cannot claim the interface on macOS. In-process IOKit has no
 /// such problem and keeps the app self-contained.
-enum UVCControl {
+struct UVCControl {
 
-    static let vendorID = 0x1514
-    static let productID = 0x0001
+    enum Device: CaseIterable {
+        case t2s1514, t2s04b4
+
+        var usbIDs: (vendor: Int, product: Int) {
+            switch self {
+            case .t2s1514: return (0x1514, 0x0001)
+            case .t2s04b4: return (0x04b4, 0x0100)
+            }
+        }
+
+        var modelID: String {
+            let ids = usbIDs
+            return "UVC Camera VendorID_\(ids.vendor) ProductID_\(ids.product)"
+        }
+    }
+
+    let device: Device
 
     /// IOKit exposes these as C macros that don't import into Swift, so the
     /// UUIDs from IOUSBLib.h / IOCFPlugIn.h are rebuilt by hand here.
@@ -71,14 +86,15 @@ enum UVCControl {
     static let posDistance = 5 * 4
 
     enum UVCError: LocalizedError {
-        case deviceNotFound
+        case deviceNotFound(Device)
         case interfaceUnavailable(String)
         case requestFailed(kern_return_t)
 
         var errorDescription: String? {
             switch self {
-            case .deviceNotFound:
-                return "T2S+ not found on USB (expected \(String(format: "%04x:%04x", vendorID, productID)))."
+            case .deviceNotFound(let device):
+                let ids = device.usbIDs
+                return "T2S+ not found on USB (expected \(String(format: "%04x:%04x", ids.vendor, ids.product)))."
             case .interfaceUnavailable(let why):
                 return "Could not open the camera's USB control interface: \(why)"
             case .requestFailed(let kr):
@@ -88,37 +104,37 @@ enum UVCControl {
     }
 
     /// Opens the VideoControl interface, runs `body`, and always closes it.
-    private static func withControlInterface<T>(
+    private func withControlInterface<T>(
         _ body: (UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface>?>) throws -> T
     ) throws -> T {
         guard let matching = IOServiceMatching(kIOUSBDeviceClassName) as NSMutableDictionary? else {
             throw UVCError.interfaceUnavailable("no matching dictionary")
         }
-        matching[kUSBVendorID] = vendorID
-        matching[kUSBProductID] = productID
+        matching[kUSBVendorID] = device.usbIDs.vendor
+        matching[kUSBProductID] = device.usbIDs.product
 
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
-            throw UVCError.deviceNotFound
+            throw UVCError.deviceNotFound(device)
         }
         defer { IOObjectRelease(iterator) }
 
         let service = IOIteratorNext(iterator)
-        guard service != 0 else { throw UVCError.deviceNotFound }
+        guard service != 0 else { throw UVCError.deviceNotFound(device) }
         defer { IOObjectRelease(service) }
 
         // Device plug-in -> IOUSBDeviceInterface
         var devPlugIn: UnsafeMutablePointer<UnsafeMutablePointer<IOCFPlugInInterface>?>?
         var score: Int32 = 0
-        guard IOCreatePlugInInterfaceForService(service, deviceUserClientTypeID,
-                                                plugInInterfaceID, &devPlugIn, &score) == KERN_SUCCESS,
+        guard IOCreatePlugInInterfaceForService(service, Self.deviceUserClientTypeID,
+                                                Self.plugInInterfaceID, &devPlugIn, &score) == KERN_SUCCESS,
               let devPlugIn else {
             throw UVCError.interfaceUnavailable("device plug-in")
         }
         defer { _ = devPlugIn.pointee?.pointee.Release(devPlugIn) }
 
         var deviceInterface: UnsafeMutablePointer<UnsafeMutablePointer<IOUSBDeviceInterface>?>?
-        let devUUID = CFUUIDGetUUIDBytes(deviceInterfaceID)
+        let devUUID = CFUUIDGetUUIDBytes(Self.deviceInterfaceID)
         withUnsafeMutablePointer(to: &deviceInterface) { ptr in
             ptr.withMemoryRebound(to: Optional<LPVOID>.self, capacity: 1) { voidPtr in
                 _ = devPlugIn.pointee?.pointee.QueryInterface(devPlugIn, devUUID, voidPtr)
@@ -144,15 +160,15 @@ enum UVCControl {
         defer { IOObjectRelease(usbInterface) }
 
         var ifPlugIn: UnsafeMutablePointer<UnsafeMutablePointer<IOCFPlugInInterface>?>?
-        guard IOCreatePlugInInterfaceForService(usbInterface, interfaceUserClientTypeID,
-                                                plugInInterfaceID, &ifPlugIn, &score) == KERN_SUCCESS,
+        guard IOCreatePlugInInterfaceForService(usbInterface, Self.interfaceUserClientTypeID,
+                                                Self.plugInInterfaceID, &ifPlugIn, &score) == KERN_SUCCESS,
               let ifPlugIn else {
             throw UVCError.interfaceUnavailable("interface plug-in")
         }
         defer { _ = ifPlugIn.pointee?.pointee.Release(ifPlugIn) }
 
         var interface: UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface>?>?
-        let ifUUID = CFUUIDGetUUIDBytes(interfaceInterfaceID)
+        let ifUUID = CFUUIDGetUUIDBytes(Self.interfaceInterfaceID)
         withUnsafeMutablePointer(to: &interface) { ptr in
             ptr.withMemoryRebound(to: Optional<LPVOID>.self, capacity: 1) { voidPtr in
                 _ = ifPlugIn.pointee?.pointee.QueryInterface(ifPlugIn, ifUUID, voidPtr)
@@ -168,15 +184,15 @@ enum UVCControl {
     }
 
     /// Writes one 16-bit value through the Zoom Absolute control.
-    static func send(_ value: UInt16) throws {
+    func send(_ value: UInt16) throws {
         try withControlInterface { interface in
             var data = value.littleEndian
             let kr: kern_return_t = withUnsafeMutablePointer(to: &data) { dataPtr in
                 var request = IOUSBDevRequest(
                     bmRequestType: 0x21,       // host->device | class | interface
-                    bRequest: setCurRequest,
-                    wValue: zoomAbsoluteSelector << 8,
-                    wIndex: (cameraTerminalID << 8) | videoControlInterface,
+                    bRequest: Self.setCurRequest,
+                    wValue: Self.zoomAbsoluteSelector << 8,
+                    wIndex: (Self.cameraTerminalID << 8) | Self.videoControlInterface,
                     wLength: 2,
                     pData: UnsafeMutableRawPointer(dataPtr),
                     wLenDone: 0)
@@ -188,7 +204,7 @@ enum UVCControl {
 
     /// Writes a float parameter one byte at a time, the way this firmware
     /// expects: each byte carries its position in the high byte.
-    static func sendFloat(position: Int, value: Float) throws {
+    func sendFloat(position: Int, value: Float) throws {
         var bits = value.bitPattern.littleEndian
         let bytes = withUnsafeBytes(of: &bits) { Array($0) }
         for (i, byte) in bytes.enumerated() {
@@ -197,7 +213,7 @@ enum UVCControl {
         }
     }
 
-    static func sendUInt16(position: Int, value: UInt16) throws {
+    func sendUInt16(position: Int, value: UInt16) throws {
         let v = value.littleEndian
         let bytes = withUnsafeBytes(of: v) { Array($0) }
         for (i, byte) in bytes.enumerated() {
@@ -212,12 +228,12 @@ enum UVCControl {
     /// silently do not stick (emissivity stays at a bogus 0.02 and the
     /// temperature table comes out full of NaN). Also note the firmware only
     /// reliably accepts one such change per session.
-    static func applyParameters(emissivity: Float, distanceMeters: UInt16,
+    func applyParameters(emissivity: Float, distanceMeters: UInt16,
                                 airTemp: Float, reflectedTemp: Float) throws {
-        try sendFloat(position: posEmissivity, value: emissivity)
-        try sendUInt16(position: posDistance, value: distanceMeters)
-        try sendFloat(position: posAirTemp, value: airTemp)
-        try sendFloat(position: posReflection, value: reflectedTemp)
-        try send(cmdSaveParameters)
+        try sendFloat(position: Self.posEmissivity, value: emissivity)
+        try sendUInt16(position: Self.posDistance, value: distanceMeters)
+        try sendFloat(position: Self.posAirTemp, value: airTemp)
+        try sendFloat(position: Self.posReflection, value: reflectedTemp)
+        try send(Self.cmdSaveParameters)
     }
 }

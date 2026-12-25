@@ -57,6 +57,7 @@ final class Calibration {
     private(set) var reference: [Double]?
     private(set) var referenceFPA: Double?
     private(set) var referenceMean: Double = 0
+    private(set) var shutterColumnPattern: [Double]?
     private(set) var deadPixels: Set<Int> = []
 
     // Normal range uses an additive FPA correction. High range retains
@@ -70,6 +71,7 @@ final class Calibration {
             guard range != oldValue else { return }
             shutterOffsetStorage = Calibration.loadShutterOffset(for: range) ?? Calibration.defaultOffset(for: range)
             let pair = Calibration.loadPair(for: range)
+            hasTwoPoint = pair != nil
             scale = pair?.scale ?? range.defaultScale
             bias = pair?.bias ?? range.defaultBias
             isCalibrated = Calibration.loadShutterOffset(for: range) != nil || pair != nil
@@ -98,17 +100,19 @@ final class Calibration {
         bias = range.defaultBias
         shutterOffsetStorage = Calibration.defaultOffset(for: range)
         isCalibrated = false
+        hasTwoPoint = false
         Calibration.clear(for: range)
     }
 
     /// True once a two-point fit has been measured for the current range.
     /// The high range is not trustworthy without one: its defaults are a
     /// placeholder, not a working calibration.
-    var hasTwoPoint: Bool { Calibration.loadPair(for: range) != nil }
+    private(set) var hasTwoPoint = Calibration.loadPair(for: .normal) != nil
 
     func setTwoPoint(scale: Double, bias: Double) {
         self.scale = scale
         self.bias = bias
+        hasTwoPoint = true
         Calibration.savePair(scale: scale, bias: bias, for: range)
         isCalibrated = true
     }
@@ -130,8 +134,13 @@ final class Calibration {
     /// The app is sandboxed, so this lives in the App Group container -- the
     /// one location both the app and the extension can reach.
     private static var offsetURL: URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: VirtualCameraFeed.appGroupID)?
+        let files = FileManager.default
+        if let group = files.containerURL(forSecurityApplicationGroupIdentifier: VirtualCameraFeed.appGroupID) {
+            return group.appendingPathComponent("shutter_offset.json")
+        }
+        guard let bundleID = Bundle.main.bundleIdentifier,
+              let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        return support.appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("shutter_offset.json")
     }
 
@@ -163,26 +172,32 @@ final class Calibration {
     private static func clear(for range: ThermalDecoder.Range) {
         var all = stored()
         for suffix in ["", "_scale", "_bias"] { all[key(for: range) + suffix] = nil }
-        guard let url = offsetURL,
-              let data = try? JSONSerialization.data(withJSONObject: all) else { return }
-        try? data.write(to: url, options: .atomic)
+        write(all)
     }
 
     private static func savePair(scale: Double, bias: Double, for range: ThermalDecoder.Range) {
         var all = stored()
         all[key(for: range) + "_scale"] = scale
         all[key(for: range) + "_bias"] = bias
-        guard let url = offsetURL,
-              let data = try? JSONSerialization.data(withJSONObject: all) else { return }
-        try? data.write(to: url, options: .atomic)
+        write(all)
     }
 
     private static func saveShutterOffset(_ value: Double, for range: ThermalDecoder.Range) {
         var all = stored()
         all[key(for: range)] = value
+        write(all)
+    }
+
+    private static func write(_ parameters: [String: Double]) {
         guard let url = offsetURL,
-              let data = try? JSONSerialization.data(withJSONObject: all) else { return }
-        try? data.write(to: url, options: .atomic)
+              let data = try? JSONSerialization.data(withJSONObject: parameters) else { return }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            NSLog("Could not save thermal calibration: %@", error.localizedDescription)
+        }
     }
 
     /// Real defects on this sensor have always been a handful of pixels.
@@ -216,6 +231,7 @@ final class Calibration {
     func clearReference() {
         reference = nil
         referenceMean = 0
+        shutterColumnPattern = nil
         referenceFPA = nil
         deadPixels = []
     }
@@ -258,7 +274,7 @@ final class Calibration {
     /// sample's own noise into every corrected frame; averaging removes most
     /// of it. `frames` must have been captured while the shutter was shut and
     /// the signal had gone flat.
-    func buildReference(from frames: [[UInt16]]) -> (deadCount: Int, applied: Bool) {
+    func buildReference(from frames: [[UInt16]], measureColumnPattern: Bool = false) -> (deadCount: Int, applied: Bool) {
         let count = ThermalCapture.width * ThermalCapture.imageHeight
         guard !frames.isEmpty, frames.allSatisfy({ $0.count >= count }) else { return (0, false) }
 
@@ -274,6 +290,9 @@ final class Calibration {
             frame.count >= count + 2 ? ThermalDecoder.metadata(from: frame).fpaC : nil
         }
         referenceMean = mean.reduce(0, +) / Double(count)
+        shutterColumnPattern = measureColumnPattern
+            ? ThermalProcessor.columnPattern(mean, width: ThermalCapture.width, rows: 0..<ThermalCapture.imageHeight)
+            : nil
 
         let lo = mean.min() ?? 0, hi = mean.max() ?? 0
         let threshold = lo + (hi - lo) * 0.05

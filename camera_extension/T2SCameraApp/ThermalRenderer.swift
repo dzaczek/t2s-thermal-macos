@@ -138,6 +138,8 @@ struct ThermalRenderer {
         }
         /// Difference from the chosen reference, per object name.
         var comparisons: [String: TemperatureComparison.Reading] = [:]
+        /// The live sensor image is available while temperature readings are suspended.
+        var isSignalPreview = false
     }
 
     private static let alarmHot = NSColor(calibratedRed: 1.0, green: 0.15, blue: 0.15, alpha: 1)
@@ -146,7 +148,7 @@ struct ThermalRenderer {
     static func render(_ frame: Frame) -> CGImage? {
         let w = outputWidth, h = outputHeight
         let imgW = frame.imageWidth, imgH = frame.imageHeight
-        guard frame.temperatures.count >= imgW * imgH,
+        guard frame.isSignalPreview || frame.temperatures.count >= imgW * imgH,
               frame.normalized.count >= imgW * imgH else { return nil }
         let place = layout(imgW: imgW, imgH: imgH)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -169,8 +171,9 @@ struct ThermalRenderer {
         let hot = rgbComponents(alarmHot), cold = rgbComponents(alarmCold)
         for i in 0..<(picW * picH) {
             // Thresholds always use the measured pixel, not the enlarged picture.
-            let t = frame.temperatures[factor == 1 ? i : (i / picW / 2) * imgW + (i % picW) / 2]
-            if !t.isFinite {
+            let t = frame.isSignalPreview ? .nan
+                : frame.temperatures[factor == 1 ? i : (i / picW / 2) * imgW + (i % picW) / 2]
+            if !frame.isSignalPreview && !t.isFinite {
                 // Hatch outside the measured span independently of the palette,
                 // thresholds and building bands. Never paint invalid data as cold.
                 let stripe: UInt8 = ((i / picW + i % picW) / factor) % 6 < 2 ? 145 : 40
@@ -228,7 +231,9 @@ struct ThermalRenderer {
             }
         }
 
-        drawScaleBar(ctx, frame: frame, x: imageAreaWidth, width: barWidth, height: h)
+        if !frame.isSignalPreview {
+            drawScaleBar(ctx, frame: frame, x: imageAreaWidth, width: barWidth, height: h)
+        }
 
         // Markers. Pixel rows run top-down; CoreGraphics is bottom-up.
         let canvas = CGSize(width: CGFloat(imageAreaWidth), height: CGFloat(h))
@@ -243,9 +248,9 @@ struct ThermalRenderer {
             marker(ctx, at: minPt, color: .systemBlue,
                    label: String(format: "%.1fC", frame.extremes.minValue), bounds: canvas)
         }
-        if frame.showsCentre && frame.centerTemp.isFinite {
-            marker(ctx, at: centerPt, color: .white,
-                   label: String(format: "%.1fC", frame.centerTemp), bounds: canvas)
+        if frame.showsCentre && (frame.isSignalPreview || frame.centerTemp.isFinite) {
+            let label = frame.isSignalPreview ? "" : String(format: "%.1fC", frame.centerTemp)
+            marker(ctx, at: centerPt, color: .white, label: label, bounds: canvas)
         }
 
         drawChanges(ctx, frame: frame, place: place)
@@ -585,6 +590,7 @@ struct ThermalRenderer {
         ctx.strokeEllipse(in: CGRect(x: p.x - u(5), y: p.y - u(5), width: u(10), height: u(10)))
         ctx.setFillColor(color.cgColor)
         ctx.fillEllipse(in: CGRect(x: p.x - u(4), y: p.y - u(4), width: u(8), height: u(8)))
+        guard !label.isEmpty else { return }
         // Keep the readout inside the frame. A marker that lands near an edge
         // otherwise has its temperature clipped off -- and the hottest point,
         // which is the one you most want to read, is often at the very top.

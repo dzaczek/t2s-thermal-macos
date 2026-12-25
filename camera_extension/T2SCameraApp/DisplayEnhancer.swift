@@ -68,6 +68,10 @@ struct ToneCurve: Equatable {
 /// Makes the picture easier to read. Its output is only ever turned into
 /// colours: measurements, markers and CSV keep using the original values.
 final class DisplayEnhancer {
+    enum Domain {
+        case temperatures, highTemperatures, highCounts
+    }
+
     /// Below `still` a change is treated as noise and averaged; above `moving`
     /// it is taken as is, so motion leaves no trail. Celsius.
     private static let still = 0.5, moving = 1.5
@@ -80,15 +84,20 @@ final class DisplayEnhancer {
 
     /// Options come from the main queue, frames from the capture queue.
     private let lock = NSLock()
-    private var noise = false, detail = false
+    private var noise = false, highRangeNoise = true, detail = false
     private var previous: [Double] = []
     private var previousWidth = 0
+    private var previousDomain = Domain.temperatures
     private var contrast = false
     private var slopes: [Double] = [], slopeRange = (lo: 0.0, hi: 0.0)
 
     var reducesNoise: Bool {
         get { lock.lock(); defer { lock.unlock() }; return noise }
         set { lock.lock(); noise = newValue; previous = []; lock.unlock() }
+    }
+    var reducesHighRangeNoise: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return highRangeNoise }
+        set { lock.lock(); highRangeNoise = newValue; previous = []; lock.unlock() }
     }
     var enhancesDetail: Bool {
         get { lock.lock(); defer { lock.unlock() }; return detail }
@@ -137,19 +146,23 @@ final class DisplayEnhancer {
         return (values.map { UInt8(curve.level(($0 - lo) / span) * 255) }, curve)
     }
 
-    func process(_ temps: [Double], width: Int, height: Int) -> [Double] {
+    func process(_ values: [Double], width: Int, height: Int, domain: Domain = .temperatures) -> [Double] {
         lock.lock(); defer { lock.unlock() }
-        var out = temps
-        if noise {
-            if previous.count == temps.count && previousWidth == width {
+        var out = values
+        if domain == .temperatures ? noise : highRangeNoise {
+            // These thresholds are in raw counts for the high-range display input.
+            let still = domain == .highCounts ? 2.0 : Self.still
+            let moving = domain == .highCounts ? 6.0 : Self.moving
+            if previous.count == values.count, previousWidth == width, previousDomain == domain {
                 for i in out.indices {
                     let change = out[i] - previous[i]
-                    let motion = min(1, max(0, (abs(change) - Self.still) / (Self.moving - Self.still)))
+                    let motion = min(1, max(0, (abs(change) - still) / (moving - still)))
                     if motion < 1 { out[i] = previous[i] + (Self.smoothing + (1 - Self.smoothing) * motion) * change }
                 }
             }
             previous = out
             previousWidth = width
+            previousDomain = domain
         }
         if detail {
             let sums = BoxFilter.sum(out, width: width, height: height, radius: Self.detailRadius)

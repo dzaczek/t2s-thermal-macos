@@ -19,11 +19,6 @@ final class ThermalCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     static let imageHeight = 192
     static let metadataRows = 4
 
-    /// Exact name match matters: with the virtual camera installed there is
-    /// also a device called "T2S+ Thermal Camera", and it sorts *first* in
-    /// the device list.
-    static let deviceName = "T2S+"
-
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "cat.sysop.t2scamera.capture")
 
@@ -43,65 +38,52 @@ final class ThermalCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
     enum CaptureError: LocalizedError {
         case deviceNotFound
+        case unsupportedFormat(String)
         case cannotAddInput
         case cannotAddOutput
 
         var errorDescription: String? {
             switch self {
             case .deviceNotFound:
-                return "Thermal camera \"\(ThermalCapture.deviceName)\" not found. Is it plugged in?"
+                return "T2S+ thermal camera not found. Is it plugged in?"
+            case .unsupportedFormat(let name):
+                return "\(name) does not offer the 256×196 YUY2 thermal stream."
             case .cannotAddInput:  return "Could not add the camera as a capture input."
             case .cannotAddOutput: return "Could not add a video output to the capture session."
             }
         }
     }
 
-    /// USB identity of this camera family, as macOS spells it in `modelID`
-    /// ("UVC Camera VendorID_5396 ProductID_1" = 0x1514:0x0001).
-    static let vendorID = 5396
-    static let productID = 1
-
-    /// Finds the camera without relying on its name.
-    ///
-    /// Matching on the name alone is fragile in both directions: another unit
-    /// or firmware revision may not call itself exactly "T2S+", and our own
-    /// virtual camera is called "T2S+ Thermal Camera" and sorts *first* in the
-    /// device list, so a loose name match grabs it and feeds the app its own
-    /// output. USB VID/PID is the reliable signal; the 256x196 format is the
-    /// fallback, and it is just as decisive -- nothing else on the machine
-    /// offers that size.
-    static func findDevice() -> AVCaptureDevice? {
+    static func findDevice() throws -> (camera: AVCaptureDevice, control: UVCControl) {
         let devices = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.external, .builtInWideAngleCamera],
-            mediaType: .video, position: .unspecified).devices
-
-        if let byUSB = devices.first(where: {
-            $0.modelID.contains("VendorID_\(vendorID)") && $0.modelID.contains("ProductID_\(productID)")
-        }) {
-            return byUSB
-        }
-        if let byFormat = devices.first(where: { device in
-            device.formats.contains { format in
-                let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                return Int(d.width) == width && Int(d.height) == fullHeight
+            deviceTypes: [.external], mediaType: .video, position: .unspecified).devices
+        for model in UVCControl.Device.allCases {
+            if let camera = devices.first(where: { $0.modelID == model.modelID }) {
+                return (camera, UVCControl(device: model))
             }
-        }) {
-            return byFormat
         }
-        return devices.first { $0.localizedName == deviceName }
+        throw CaptureError.deviceNotFound
     }
 
-    func start() throws {
+    func start(device: AVCaptureDevice) throws {
         guard !session.isRunning else { return }
         // Release any partial configuration left by an unsuccessful start.
         stop()
         var started = false
         defer { if !started { stop() } }
-        guard let device = ThermalCapture.findDevice() else { throw CaptureError.deviceNotFound }
+        guard let format = device.formats.first(where: {
+            let desc = $0.formatDescription
+            let size = CMVideoFormatDescriptionGetDimensions(desc)
+            return Int(size.width) == Self.width && Int(size.height) == Self.fullHeight
+                && CMFormatDescriptionGetMediaSubType(desc) == kCVPixelFormatType_422YpCbCr8_yuvs
+        }) else { throw CaptureError.unsupportedFormat(device.localizedName) }
 
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw CaptureError.cannotAddInput }
         session.addInput(input)
+        try device.lockForConfiguration()
+        device.activeFormat = format
+        device.unlockForConfiguration()
 
         let output = AVCaptureVideoDataOutput()
         // Native 422 ('yuvs'), NOT BGRA: asking for BGRA would make CoreVideo

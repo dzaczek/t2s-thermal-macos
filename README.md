@@ -5,7 +5,7 @@
 # T2S+ Thermal Camera
 
 **See, measure and record heat on your Mac.**<br>
-A native macOS app for the Xinfrared / Xtherm T2S+ V2 thermal camera.
+A native macOS app for Xinfrared / Xtherm T2S+ thermal cameras.
 
 [![Latest release](https://img.shields.io/github/v/release/dzaczek/t2s-thermal-macos?style=flat&color=E8590C)](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
 ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-111111?style=flat&logo=apple)
@@ -98,8 +98,8 @@ first. Also a reliable way to derail a standup.
 
 ## Get started
 
-**You need** macOS 14 or later and a **T2S+ hardware revision V2**
-(USB `0x1514:0x0001`). Other revisions are not supported.
+**You need** macOS 14 or later and a **T2S+** with USB ID `1514:0001` or
+`04b4:0100` (listed as `T2S+_R` on macOS).
 
 1. [Download the latest DMG](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
    and drag **T2SCamera** into **Applications**.

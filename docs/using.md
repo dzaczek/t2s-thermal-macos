@@ -648,6 +648,13 @@ button turns orange and the overlay recommends another NUC (⌘R); from 2 °C, o
 when a NUC failed, the buttons turn red. This is sensor drift, not an estimate
 of the measurement error.
 
+In the high range, if frames arrive but the app cannot confirm NUC or decode
+temperatures, **Hi Preview** shows the live sensor image without a temperature
+scale. Press **⌘R** to retry NUC with a scene that has thermal contrast.
+**Reduce noise** starts enabled in Hi and averages small changes across frames.
+Hi Preview also limits the influence of isolated hot or cold pixels on the
+colour range. These display changes leave temperature samples untouched.
+
 ### Replaying a measurement offline
 
 Choose **Camera ▸ Save Radiometry Snapshot**. Finder reveals a JSON file in
@@ -665,8 +672,9 @@ an independently measured surface temperature.
 
 ### The high range is not calibrated out of the box
 
-Its readings are **not valid** until you measure the correction yourself, and
-the overlay says so in yellow while that is the case.
+Until a two-reference calibration is available, the Standard engine shows
+**Hi Preview** without temperature readings. The camera still updates the
+centre sample so you can calibrate using the preview.
 
 The correction factor upstream carries a `TODO verify these`, and it is not
 guessable from outside. Two attempts to estimate it here from scene spans gave

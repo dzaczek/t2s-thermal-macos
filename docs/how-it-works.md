@@ -6,8 +6,8 @@
 
 | | |
 |---|---|
-| Camera | Xinfrared / Xtherm **T2S+** (also sold as InfiRay T2S+), hardware revision **V2** |
-| USB identity | `0x1514:0x0001` — macOS reports `UVC Camera VendorID_5396 ProductID_1` |
+| Camera | Xinfrared / Xtherm **T2S+** (also sold as InfiRay T2S+) |
+| USB identity | `1514:0001` (`T2S+`) or `04b4:0100` (`T2S+_R`) |
 | Sensor | 256×192 microbolometer, plus 4 rows of metadata = 256×196 frames |
 | Stream | YUY2 (`yuvs`), fixed **25 fps**, one format only |
 | macOS | 14.0 or later (the camera extension needs `.external` device support) |
@@ -143,18 +143,15 @@ temperature, so its value belongs to the unit (and to the conditions) it was
 solved on. Copying it to another camera gives confidently wrong readings.
 Use **Camera → Reset Calibration for This Range** and recalibrate for each range you use.
 
-**Device matching** no longer depends on the name. The app looks for USB
-`VendorID_5396 ProductID_1` (0x1514:0x0001), falling back to any device
-advertising a 256x196 format, and only then to the name "T2S+". That survives a
-unit or firmware revision that names itself differently, and it cannot latch
-onto our own virtual camera, which is 1716x1152.
+**Device matching** uses the USB vendor and product IDs reported by
+AVFoundation. The same ID pair selects the IOKit device for USB commands.
+Capture requests the camera's native 256×196 YUY2 format.
 
 **Model-level constants** in `ThermalDecoder` (`fpaOffset`, `fpaDivisor`,
 `cal00Offset`) come from irpythermal's 256-wide profile, so they hold for this
 sensor family but not for a different resolution.
 
-Untested: only one physical unit was ever available here, so the above is
-reasoning from where each value comes from, not from two cameras side by side.
+Temperature accuracy needs to be checked against reference targets on each unit.
 
 ## Files
 

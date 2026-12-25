@@ -4,6 +4,73 @@ import Foundation
 /// Mirrors the Python prototype's behaviour so both render the same picture.
 enum ThermalProcessor {
 
+    /// Estimate the high-frequency column pattern without relying on a flat scene.
+    /// The median rejects edges that occupy only part of the selected rows.
+    static func columnPattern(_ values: [Double], width: Int, rows: Range<Int>) -> [Double] {
+        var residuals = [Double](repeating: 0, count: width * rows.count)
+        for (row, y) in rows.enumerated() {
+            let base = y * width
+            var lo = 0, hi = min(width - 1, 4)
+            var sum = values[base...(base + hi)].reduce(0, +)
+            for x in 0..<width {
+                residuals[x * rows.count + row] = values[base + x] - sum / Double(hi - lo + 1)
+                if x >= 4 { sum -= values[base + lo]; lo += 1 }
+                if hi + 1 < width { hi += 1; sum += values[base + hi] }
+            }
+        }
+        return (0..<width).map { x in
+            let start = x * rows.count
+            return residuals[start..<(start + rows.count)].sorted()[rows.count / 2]
+        }
+    }
+
+    /// Estimate display-only column noise using the shutter pattern and the
+    /// residual shared by multiple horizontal bands of the live image.
+    static func reducingColumnBanding(_ values: [Double], pattern: [Double],
+                                      width: Int, height: Int) -> [Double]? {
+        let mean = pattern.reduce(0, +) / Double(width)
+        let centered = pattern.map { $0 - mean }
+        let power = centered.reduce(0) { $0 + $1 * $1 }
+        guard power > 0 else { return nil }
+
+        let details = (0..<4).map { band in
+            columnPattern(values, width: width, rows: (band * height / 4)..<((band + 1) * height / 4))
+        }
+        func coefficient(_ first: [Double], _ second: [Double]) -> Double {
+            let detail = zip(first, second).map { ($0 + $1) / 2 }
+            let mean = detail.reduce(0, +) / Double(width)
+            var cross = 0.0, detailPower = 0.0
+            for x in 0..<width {
+                let delta = detail[x] - mean
+                cross += delta * centered[x]
+                detailPower += delta * delta
+            }
+            guard cross * cross >= 0.36 * power * detailPower else { return 0 }
+            return cross / power
+        }
+
+        let upper = coefficient(details[0], details[1])
+        let lower = coefficient(details[2], details[3])
+        guard upper * lower > 0 else { return nil }
+        let correction = abs(upper) < abs(lower) ? upper : lower
+        let shutterOffsets = centered.map { correction * $0 }
+        let shutterDetail = columnPattern(shutterOffsets, width: width, rows: 0..<1)
+        let residual = (0..<width).map { x in
+            // Use the smallest deviation supported by at least three bands.
+            let estimates = details.map { $0[x] - shutterDetail[x] }.sorted()
+            return estimates[1] > 0 ? estimates[1] : min(0, estimates[2])
+        }
+        let limit = 2.5 * residual.map(abs).sorted()[width / 2]
+        let edges = zip(residual, residual.dropFirst()).map { abs($1 - $0) > 3 * limit }
+        let offsets = (0..<width).map { x in
+            // Leave abrupt shared edges to the shutter correction alone.
+            let nearby = max(0, x - 2)..<min(edges.count, x + 2)
+            let residualOffset = edges[nearby].contains(true) ? 0 : max(-limit, min(limit, residual[x]))
+            return shutterOffsets[x] + residualOffset
+        }
+        return values.enumerated().map { index, value in value - offsets[index % width] }
+    }
+
     /// Separable 5x5 Gaussian over the raw counts.
     ///
     /// This sensor's per-pixel readout noise is high enough that on a
@@ -88,6 +155,28 @@ enum ThermalProcessor {
             return [UInt8](repeating: 128, count: values.count)
         }
         return normalize(values, from: lo, to: hi)
+    }
+
+    /// A few hot or defective pixels should not set the exposure of the
+    /// entire preview, and a flat scene should not stretch sensor noise.
+    static func normalizeHighPreview(_ counts: [Double]) -> [UInt8] {
+        guard let lo = counts.min(), let hi = counts.max(), hi > lo else {
+            return [UInt8](repeating: 128, count: counts.count)
+        }
+        let bins = 256
+        let step = (hi - lo) / Double(bins - 1)
+        var histogram = [Int](repeating: 0, count: bins)
+        for value in counts {
+            histogram[min(bins - 1, Int((value - lo) / step))] += 1
+        }
+        let tail = counts.count / 100
+        var lowBin = 0, highBin = bins - 1
+        var below = histogram[lowBin], above = histogram[highBin]
+        while below <= tail { lowBin += 1; below += histogram[lowBin] }
+        while above <= tail { highBin -= 1; above += histogram[highBin] }
+        let middle = lo + Double(lowBin + highBin) * step / 2
+        let halfSpan = max(6, Double(highBin - lowBin) * step / 2)
+        return normalize(counts, from: middle - halfSpan, to: middle + halfSpan)
     }
 
     /// Stretches a fixed range instead of the frame's own min/max.
