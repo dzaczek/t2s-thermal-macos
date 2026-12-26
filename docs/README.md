@@ -1,6 +1,6 @@
-# T2S+ Thermal Camera · 1.6.3
+# T2S+ Thermal Camera · 1.6.3 Beta
 
-[Project home](../README.md) · [Latest release](https://github.com/dzaczek/t2s-thermal-macos/releases/latest) · [Polski](start-pl.md) · [Changes](../CHANGELOG.md)
+[Project home](../README.md) · [Latest release](https://github.com/dzaczek/t2s-thermal-macos/releases/tag/v1.6.3-beta) · [Polski](start-pl.md) · [Changes](../CHANGELOG.md)
 
 ## First measurement
 

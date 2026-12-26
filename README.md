@@ -13,7 +13,8 @@ A native macOS app for Xinfrared / Xtherm T2S+ thermal cameras.
 [![GPLv3 licence](https://img.shields.io/badge/licence-GPLv3-3B82F6?style=flat)](LICENSE)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-FFDD00?style=flat&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/dzaczek)
 
-[**Download**](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
+[**Download stable**](https://github.com/dzaczek/t2s-thermal-macos/releases/latest)
+· [**1.6.3 Beta · T2S+_R and Hi Preview**](https://github.com/dzaczek/t2s-thermal-macos/releases/tag/v1.6.3-beta)
 · [Documentation](docs/README.md)
 · [Po polsku](docs/start-pl.md)
 · [Release notes](CHANGELOG.md)
@@ -97,6 +98,8 @@ Show a client the hot connector you just found without exporting anything
 first. Also a reliable way to derail a standup.
 
 ## Get started
+
+**T2S+_R requires the 1.6.3 beta.** Stable 1.6.2 supports the original T2S+ only.
 
 **You need** macOS 14 or later and a **T2S+** with USB ID `1514:0001` or
 `04b4:0100` (listed as `T2S+_R` on macOS).
