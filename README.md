@@ -27,6 +27,10 @@ A native macOS app for Xinfrared / Xtherm T2S+ thermal cameras.
 > Older normal-range offsets and two-point fits are ignored.
 > See the [upgrade checklist](docs/README.md#upgrading-from-161).
 
+## Android alpha
+
+[Android 10+ alpha and build instructions (Polish)](android/README.md) · Includes a simulated scene and experimental USB support. Camera capture and temperature accuracy still need hardware validation.
+
 ## Features
 
 ### Measure anything in the frame
