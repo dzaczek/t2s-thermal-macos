@@ -1,6 +1,6 @@
-# T2S+ Thermal Camera 1.6.3 Beta dla macOS
+# T2S+ Thermal Camera 1.6.3 dla macOS
 
-[Dokumentacja angielska](README.md) · [Pobierz aplikację](https://github.com/dzaczek/t2s-thermal-macos/releases/tag/v1.6.3-beta) · [Instrukcja pomiarów](kalibracja-v2.md) · [Karta do druku](testy-t2s.pdf)
+[Dokumentacja angielska](README.md) · [Pobierz aplikację](https://github.com/dzaczek/t2s-thermal-macos/releases/latest) · [Instrukcja pomiarów](kalibracja-v2.md) · [Karta do druku](testy-t2s.pdf)
 
 ## Pierwsze uruchomienie
 

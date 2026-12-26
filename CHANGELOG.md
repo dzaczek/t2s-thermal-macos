@@ -1,9 +1,9 @@
 # Release history
 
-## 1.6.3 Beta · 2026-12-26 · build 78
+## 1.6.3 · 2026-12-26 · build 78
 
 - Added T2S+_R support, Hi Preview and high-range image improvements from
-  [Vitalii Tkachenko (@vitalaw)](https://github.com/vitalaw/t2s-thermal-macos/pull/1).
+  [Vitalii Tkachenko (@vitalaw)](https://github.com/vitalaw/t2s-thermal-macos/pull/1). Vitalii also confirmed that build 78 works on his T2S+_R.
 - Kept video, photos, time-lapse, RGB overlays, upscaling and virtual output
   available in Hi Preview. Temperature logging pauses until readings return.
 - Separated calibration by USB model, serial number when available, and range.
