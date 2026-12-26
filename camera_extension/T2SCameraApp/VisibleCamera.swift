@@ -229,10 +229,11 @@ final class VisibleCamera {
     }
 
     static func devices() -> [AVCaptureDevice] {
-        let thermalModels = Set(UVCControl.Device.allCases.map(\.modelID))
+        let thermalID = (try? ThermalCapture.findDevice())?.camera.uniqueID
         return AVCaptureDevice.DiscoverySession(deviceTypes: [.external, .builtInWideAngleCamera],
-                                                mediaType: .video, position: .unspecified).devices.filter {
-            !thermalModels.contains($0.modelID) && !$0.localizedName.lowercased().contains("t2s")
+                                                mediaType: .video, position: .unspecified).devices.filter { camera in
+            camera.uniqueID != thermalID && !camera.localizedName.lowercased().contains("t2s")
+                && !UVCControl.Device.allCases.contains { ThermalCapture.matches(camera.modelID, $0) }
         }
     }
 

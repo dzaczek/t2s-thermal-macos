@@ -66,30 +66,54 @@ final class Calibration {
         range == .normal ? 0 : 76
     }
 
+    private var prefix = ""
     var range: ThermalDecoder.Range = .normal {
-        didSet {
-            guard range != oldValue else { return }
-            shutterOffsetStorage = Calibration.loadShutterOffset(for: range) ?? Calibration.defaultOffset(for: range)
-            let pair = Calibration.loadPair(for: range)
-            hasTwoPoint = pair != nil
-            scale = pair?.scale ?? range.defaultScale
-            bias = pair?.bias ?? range.defaultBias
-            isCalibrated = Calibration.loadShutterOffset(for: range) != nil || pair != nil
-            // The flat-field reference is raw sensor counts, and those differ
-            // between ranges by thousands. Carrying one across makes the image
-            // nonsense, so it goes.
-            clearReference()
-        }
+        didSet { if range != oldValue { reload() } }
     }
 
-    private var shutterOffsetStorage: Double = Calibration.loadShutterOffset(for: .normal) ?? Calibration.defaultOffset(for: .normal)
+    func selectDevice(model: String, serial: String?) {
+        prefix = Self.profileKey(model: model, serial: serial)
+        var all = stored()
+        // Assign unscoped settings to the first original T2S+ only.
+        if model == "1514:0001" {
+            let legacy = all.keys.filter { $0.hasPrefix("fpa_offset_v1") || $0.hasPrefix("offset_temp_shutter_high") }
+            for key in legacy {
+                if all[prefix + key] == nil { all[prefix + key] = all[key] }
+                all[key] = nil
+            }
+            if !legacy.isEmpty { write(all) }
+        }
+        reload()
+    }
+
+    static func profileKey(model: String, serial: String?) -> String {
+        model + "/" + (serial ?? "") + "/"
+    }
+
+    private func reload() {
+        let offset = loadShutterOffset(for: range)
+        shutterOffsetStorage = offset ?? Self.defaultOffset(for: range)
+        let pair = loadPair(for: range)
+        hasTwoPoint = pair != nil
+        scale = pair?.scale ?? range.defaultScale
+        bias = pair?.bias ?? range.defaultBias
+        isCalibrated = offset != nil || hasTwoPoint
+        clearReference()
+    }
+
+    private let storageURL: URL?
+
+    init(storageURL: URL? = Calibration.offsetURL) {
+        self.storageURL = storageURL
+        reload()
+    }
+
+    private var shutterOffsetStorage: Double = Calibration.defaultOffset(for: .normal)
 
     /// Linear correction measured by a two-point calibration, per range.
     /// Until one is done these hold the range's starting guess.
-    private(set) var scale: Double = Calibration.loadPair(for: .normal)?.scale
-        ?? ThermalDecoder.Range.normal.defaultScale
-    private(set) var bias: Double = Calibration.loadPair(for: .normal)?.bias
-        ?? ThermalDecoder.Range.normal.defaultBias
+    private(set) var scale: Double = ThermalDecoder.Range.normal.defaultScale
+    private(set) var bias: Double = ThermalDecoder.Range.normal.defaultBias
 
     /// Solved from two references at known temperatures. This is what makes
     /// the high range usable: its span is wrong out of the box, and no amount
@@ -101,19 +125,19 @@ final class Calibration {
         shutterOffsetStorage = Calibration.defaultOffset(for: range)
         isCalibrated = false
         hasTwoPoint = false
-        Calibration.clear(for: range)
+        clear(for: range)
     }
 
     /// True once a two-point fit has been measured for the current range.
     /// The high range is not trustworthy without one: its defaults are a
     /// placeholder, not a working calibration.
-    private(set) var hasTwoPoint = Calibration.loadPair(for: .normal) != nil
+    private(set) var hasTwoPoint = false
 
     func setTwoPoint(scale: Double, bias: Double) {
         self.scale = scale
         self.bias = bias
         hasTwoPoint = true
-        Calibration.savePair(scale: scale, bias: bias, for: range)
+        savePair(scale: scale, bias: bias, for: range)
         isCalibrated = true
     }
 
@@ -121,13 +145,12 @@ final class Calibration {
         get { shutterOffsetStorage }
         set {
             shutterOffsetStorage = newValue
-            Calibration.saveShutterOffset(newValue, for: range)
+            saveShutterOffset(newValue, for: range)
         }
     }
 
     /// True when the offset came from an actual calibration rather than the guess.
-    var isCalibrated: Bool = Calibration.loadShutterOffset(for: .normal) != nil
-        || Calibration.loadPair(for: .normal) != nil
+    var isCalibrated: Bool = false
 
     func markCalibrated() { isCalibrated = true }
 
@@ -144,24 +167,24 @@ final class Calibration {
             .appendingPathComponent("shutter_offset.json")
     }
 
-    private static func key(for range: ThermalDecoder.Range) -> String {
+    private func key(for range: ThermalDecoder.Range) -> String {
         // Legacy absolute offsets and fits cannot be reused with FPA tracking.
-        range == .normal ? "fpa_offset_v1" : "offset_temp_shutter_high"
+        prefix + (range == .normal ? "fpa_offset_v1" : "offset_temp_shutter_high")
     }
 
-    private static func stored() -> [String: Double] {
-        guard let url = offsetURL,
+    private func stored() -> [String: Double] {
+        guard let url = storageURL,
               let data = try? Data(contentsOf: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Double]
         else { return [:] }
         return json
     }
 
-    private static func loadShutterOffset(for range: ThermalDecoder.Range) -> Double? {
+    private func loadShutterOffset(for range: ThermalDecoder.Range) -> Double? {
         stored()[key(for: range)]
     }
 
-    private static func loadPair(for range: ThermalDecoder.Range) -> (scale: Double, bias: Double)? {
+    private func loadPair(for range: ThermalDecoder.Range) -> (scale: Double, bias: Double)? {
         let all = stored()
         guard let s = all[key(for: range) + "_scale"],
               let b = all[key(for: range) + "_bias"],
@@ -169,27 +192,27 @@ final class Calibration {
         return (s, b)
     }
 
-    private static func clear(for range: ThermalDecoder.Range) {
+    private func clear(for range: ThermalDecoder.Range) {
         var all = stored()
         for suffix in ["", "_scale", "_bias"] { all[key(for: range) + suffix] = nil }
         write(all)
     }
 
-    private static func savePair(scale: Double, bias: Double, for range: ThermalDecoder.Range) {
+    private func savePair(scale: Double, bias: Double, for range: ThermalDecoder.Range) {
         var all = stored()
         all[key(for: range) + "_scale"] = scale
         all[key(for: range) + "_bias"] = bias
         write(all)
     }
 
-    private static func saveShutterOffset(_ value: Double, for range: ThermalDecoder.Range) {
+    private func saveShutterOffset(_ value: Double, for range: ThermalDecoder.Range) {
         var all = stored()
         all[key(for: range)] = value
         write(all)
     }
 
-    private static func write(_ parameters: [String: Double]) {
-        guard let url = offsetURL,
+    private func write(_ parameters: [String: Double]) {
+        guard let url = storageURL,
               let data = try? JSONSerialization.data(withJSONObject: parameters) else { return }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),

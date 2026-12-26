@@ -3,6 +3,18 @@ import Cocoa
 /// Display-only enhancement, RGB contours and temperature comparison.
 enum EnhancementChecks {
     static func run() {
+        for model in UVCControl.Device.allCases {
+            precondition(ThermalCapture.matches(model.modelID, model))
+            precondition(!ThermalCapture.matches(model.modelID + "0", model))
+            precondition(!ThermalCapture.matches("T2S+ Thermal Camera", model))
+        }
+        var preview = frame()
+        preview.temperatures = []
+        preview.isSignalPreview = true
+        preview.scaleMin = .nan
+        preview.scaleMax = .nan
+        preview.normalized = ThermalProcessor.normalizeHighPreview(Array(repeating: 100, count: 256 * 192))
+        precondition(ThermalRenderer.render(preview) != nil)
         checkContours()
         checkNoiseReduction()
         checkDetail()

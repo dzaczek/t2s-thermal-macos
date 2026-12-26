@@ -58,11 +58,35 @@ final class ThermalCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let devices = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.external], mediaType: .video, position: .unspecified).devices
         for model in UVCControl.Device.allCases {
-            if let camera = devices.first(where: { $0.modelID == model.modelID }) {
+            if let camera = devices.first(where: { matches($0.modelID, model) }) {
+                guard nativeFormat(camera) != nil else { throw CaptureError.unsupportedFormat(camera.localizedName) }
                 return (camera, UVCControl(device: model))
             }
         }
+        // Only pair an unidentified stream when the USB side is unambiguous.
+        let candidates = devices.filter { nativeFormat($0) != nil && !$0.modelID.contains("VendorID_") }
+        let named = candidates.filter { ["T2S+", "T2S+_R"].contains($0.localizedName) }
+        let pool = named.isEmpty ? candidates : named
+        let controls = UVCControl.Device.allCases.map { UVCControl(device: $0) }.filter {
+            do { _ = try $0.serialNumber(); return true } catch { return false }
+        }
+        if pool.count == 1, controls.count == 1 { return (pool[0], controls[0]) }
         throw CaptureError.deviceNotFound
+    }
+
+    static func matches(_ id: String, _ model: UVCControl.Device) -> Bool {
+        let tokens = id.split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+        return tokens.contains(Substring("VendorID_\(model.usbIDs.vendor)"))
+            && tokens.contains(Substring("ProductID_\(model.usbIDs.product)"))
+    }
+
+    private static func nativeFormat(_ device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+        device.formats.first(where: {
+            let desc = $0.formatDescription
+            let size = CMVideoFormatDescriptionGetDimensions(desc)
+            return Int(size.width) == Self.width && Int(size.height) == Self.fullHeight
+                && CMFormatDescriptionGetMediaSubType(desc) == kCVPixelFormatType_422YpCbCr8_yuvs
+        })
     }
 
     func start(device: AVCaptureDevice) throws {
@@ -71,12 +95,7 @@ final class ThermalCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         stop()
         var started = false
         defer { if !started { stop() } }
-        guard let format = device.formats.first(where: {
-            let desc = $0.formatDescription
-            let size = CMVideoFormatDescriptionGetDimensions(desc)
-            return Int(size.width) == Self.width && Int(size.height) == Self.fullHeight
-                && CMFormatDescriptionGetMediaSubType(desc) == kCVPixelFormatType_422YpCbCr8_yuvs
-        }) else { throw CaptureError.unsupportedFormat(device.localizedName) }
+        guard let format = Self.nativeFormat(device) else { throw CaptureError.unsupportedFormat(device.localizedName) }
 
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw CaptureError.cannotAddInput }

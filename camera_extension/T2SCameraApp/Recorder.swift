@@ -81,7 +81,7 @@ final class Recorder {
         }
         try png.write(to: url)
 
-        if savesCSV, let temps = temperatures {
+        if savesCSV, let temps = temperatures, !temps.isEmpty {
             let csv = Recorder.outputDirectory.appendingPathComponent(base + ".csv")
             try Recorder.writeCSV(temps, width: width, height: height, to: csv)
         }
@@ -270,6 +270,7 @@ final class Recorder {
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self, self.isLogging, let handle = self.logHandle else { return }
             let values = sample()
+            guard !values.isEmpty else { return }
             var row = [stamp.string(from: Date()),
                        String(format: "%.2f", Date().timeIntervalSince(self.logStart))]
             for column in self.logColumns {

@@ -24,6 +24,29 @@ enum CalibrationChecks {
     }
 
     static func main() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try JSONSerialization.data(withJSONObject: ["fpa_offset_v1": 3.5,
+            "offset_temp_shutter_high_scale": 2, "offset_temp_shutter_high_bias": 1]).write(to: url)
+        let profiles = Calibration(storageURL: url)
+        profiles.selectDevice(model: "04b4:0100", serial: nil)
+        precondition(!profiles.isCalibrated)
+        profiles.selectDevice(model: "1514:0001", serial: "A")
+        precondition(profiles.shutterOffset == 3.5)
+        profiles.range = .high
+        precondition(profiles.hasTwoPoint && profiles.scale == 2)
+        profiles.selectDevice(model: "1514:0001", serial: "B")
+        precondition(!profiles.hasTwoPoint)
+        profiles.selectDevice(model: "1514:0001", serial: "A")
+        profiles.range = .normal
+        precondition(!profiles.hasTwoPoint && profiles.shutterOffset == 3.5)
+        let stripes = (0..<(256 * 192)).map { $0 % 2 == 0 ? 8000.0 : 8010.0 }
+        let pattern = ThermalProcessor.columnPattern(stripes, width: 256, rows: 0..<192)
+        let start = Date()
+        let filtered = ThermalProcessor.reducingColumnBanding(stripes, pattern: pattern, width: 256, height: 192)!
+        precondition(filtered.max()! - filtered.min()! < 10)
+        print("Column correction (ms)", Date().timeIntervalSince(start) * 1000)
+
         try EmpiricalChecks.run()
         try RadiometryChecks.run(fixtures: URL(fileURLWithPath: CommandLine.arguments[1]))
         checkInvalidData()

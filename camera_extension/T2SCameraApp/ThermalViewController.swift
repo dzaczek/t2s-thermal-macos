@@ -790,6 +790,9 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         // emissivity sits at a bogus default and the temperature table comes
         // out full of NaN.
         do {
+            let ids = device.control.device.usbIDs
+            calibration.selectDevice(model: String(format: "%04x:%04x", ids.vendor, ids.product),
+                                     serial: try device.control.serialNumber())
             try device.control.send(UVCControl.cmdRawMode)
             try applyRange(using: device.control)
             try device.control.applyParameters(emissivity: 0.95, distanceMeters: 1,
@@ -1922,7 +1925,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         do {
             let url = try recorder.savePhoto(image, temperatures: temps, width: width, height: height)
             setCaptureStatus("Saved \(url.lastPathComponent)"
-                             + (recorder.savesCSV ? " (+ CSV)" : ""))
+                             + (recorder.savesCSV && !temps.isEmpty ? " (+ CSV)" : ""))
         } catch {
             setCaptureStatus(error.localizedDescription)
         }
@@ -2049,11 +2052,13 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         }
     }
 
-    private func clearReadings(resetReferenceWindow: Bool = true) {
+    private func clearReadings(resetReferenceWindow: Bool = true, keepImage: Bool = false) {
         frameLock.lock()
         if resetReferenceWindow { referenceWindow = Calibration.Window() }
-        lastImage = nil
-        lastFrame = nil
+        if !keepImage {
+            lastImage = nil
+            lastFrame = nil
+        }
         lastTemps = []
         lastResults = []
         lastLogRow = [:]
@@ -2061,7 +2066,7 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         frameLock.unlock()
     }
 
-    private func highRangePreview(_ raw: [UInt16], rotation turn: ImageRotation) -> CGImage? {
+    private func highRangePreview(_ raw: [UInt16], rotation turn: ImageRotation) -> ThermalRenderer.Frame? {
         let width = ThermalCapture.width, height = ThermalCapture.imageHeight
         let pixels = raw.prefix(width * height)
         guard pixels.count == width * height, let lo = pixels.min(), let hi = pixels.max(),
@@ -2072,13 +2077,13 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         return renderHighPreview(signal, width: w, height: h, note: "HI PREVIEW · TEMPERATURE UNAVAILABLE")
     }
 
-    private func renderHighPreview(_ signal: [Double], width: Int, height: Int, note: String) -> CGImage? {
-        ThermalRenderer.render(.init(
+    private func renderHighPreview(_ signal: [Double], width: Int, height: Int, note: String) -> ThermalRenderer.Frame? {
+        ThermalRenderer.Frame(
             temperatures: [], normalized: ThermalProcessor.normalizeHighPreview(signal),
             imageWidth: width, imageHeight: height, extremes: ThermalProcessor.extremes([]), centerTemp: .nan,
             palette: palette, calibrationNote: note,
             scaleMin: .nan, scaleMax: .nan, showsMax: false, showsMin: false,
-            isSignalPreview: true))
+            showsCentre: showCentre, isSignalPreview: true)
     }
 
     private func rejectTemperatureFrame(generation: UUID, preview raw: [UInt16]? = nil,
@@ -2089,20 +2094,40 @@ final class ThermalViewController: NSViewController, NSMenuItemValidation, NSTex
         showTemperatureUnavailable(preview, generation: generation, rotation: turn, reason: reason)
     }
 
-    private func showTemperatureUnavailable(_ preview: CGImage?, generation: UUID,
+    private func showTemperatureUnavailable(_ preview: ThermalRenderer.Frame?, generation: UUID,
                                             rotation turn: ImageRotation, reason: String,
                                             resetReferenceWindow: Bool = true) {
-        clearReadings(resetReferenceWindow: resetReferenceWindow)
-        virtualCam.clear()
+        clearReadings(resetReferenceWindow: resetReferenceWindow, keepImage: preview != nil)
+        var image: CGImage?
+        if var frame = preview {
+            let rgb = rgbCamera.pair(at: capture.frameArrivalTime, rotation: turn)
+            frame.rgbImage = rgb.image
+            frame.rgbAlignment = rgb.alignment
+            frame.fusionNote = rgb.note
+            upscaler.apply(to: &frame, rotation: turn)
+            image = ThermalRenderer.render(frame)
+            if let image {
+                frameLock.lock()
+                lastImage = image
+                lastFrame = (frame, turn)
+                frameLock.unlock()
+                if publishToVirtualCam { virtualCam.publish(image) }
+                recorder.appendVideoFrame(image)
+            }
+        }
+        if image == nil {
+            clearReadings(resetReferenceWindow: resetReferenceWindow)
+            virtualCam.clear()
+        }
         rgbCamera.clearIRSnapshot()
         changeDetector.reset()
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.async { [weak self, image] in
             guard let self, self.isCurrentCapture(generation), self.rotation == turn else { return }
-            self.imageView.image = preview
+            self.imageView.image = image
             self.imageView.emptyMessage = reason
             self.updateBuildingResult()
             self.table.reloadData()
-            self.setStatus(reason)
+            self.setStatus(reason + (self.recorder.isLogging ? " · CSV paused" : ""))
         }
     }
 

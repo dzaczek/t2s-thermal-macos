@@ -103,10 +103,14 @@ struct UVCControl {
         }
     }
 
-    /// Opens the VideoControl interface, runs `body`, and always closes it.
-    private func withControlInterface<T>(
-        _ body: (UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface>?>) throws -> T
-    ) throws -> T {
+    func serialNumber() throws -> String? {
+        try withDevice { service in
+            IORegistryEntryCreateCFProperty(service, "USB Serial Number" as CFString, nil, 0)?
+                .takeRetainedValue() as? String
+        }
+    }
+
+    private func withDevice<T>(_ body: (io_service_t) throws -> T) throws -> T {
         guard let matching = IOServiceMatching(kIOUSBDeviceClassName) as NSMutableDictionary? else {
             throw UVCError.interfaceUnavailable("no matching dictionary")
         }
@@ -123,6 +127,26 @@ struct UVCControl {
         guard service != 0 else { throw UVCError.deviceNotFound(device) }
         defer { IOObjectRelease(service) }
 
+        let other = IOIteratorNext(iterator)
+        if other != 0 {
+            IOObjectRelease(other)
+            throw UVCError.interfaceUnavailable("Connect only one camera of this model.")
+        }
+        return try body(service)
+    }
+
+    /// Opens the VideoControl interface, runs `body`, and always closes it.
+    private func withControlInterface<T>(
+        _ body: (UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface>?>) throws -> T
+    ) throws -> T {
+        try withDevice { service in
+            try openControl(service, body)
+        }
+    }
+
+    private func openControl<T>(_ service: io_service_t,
+        _ body: (UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface>?>) throws -> T
+    ) throws -> T {
         // Device plug-in -> IOUSBDeviceInterface
         var devPlugIn: UnsafeMutablePointer<UnsafeMutablePointer<IOCFPlugInInterface>?>?
         var score: Int32 = 0
