@@ -1,6 +1,6 @@
 # Release history
 
-## Unreleased
+## 1.6.3 · 2026-12-26 · build 78
 
 - Added T2S+_R support, Hi Preview and high-range image improvements from
   [Vitalii Tkachenko (@vitalaw)](https://github.com/vitalaw/t2s-thermal-macos/pull/1).

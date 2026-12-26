@@ -1,10 +1,10 @@
-# T2S+ Thermal Camera · 1.6.2
+# T2S+ Thermal Camera · 1.6.3
 
 [Project home](../README.md) · [Latest release](https://github.com/dzaczek/t2s-thermal-macos/releases/latest) · [Polski](start-pl.md) · [Changes](../CHANGELOG.md)
 
 ## First measurement
 
-1. Use macOS 14 or later on an Intel or Apple Silicon Mac with a T2S+ V2
+1. Use macOS 14 or later on an Intel or Apple Silicon Mac with a T2S+ (`1514:0001`) or T2S+_R (`04b4:0100`)
    camera. Download the DMG and `SHA256SUMS.txt` into the same directory.
    In that directory, run `shasum -a 256 -c SHA256SUMS.txt`. Expect `OK`.
 2. Quit any previous copy. Drag **T2SCamera** into **Applications**, eject

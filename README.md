@@ -23,7 +23,7 @@ A native macOS app for Xinfrared / Xtherm T2S+ thermal cameras.
 </div>
 
 > [!IMPORTANT]
-> **Upgrading to 1.6.2?** Repeat your normal-range calibration after warm-up.
+> **Upgrading from 1.6.1 or earlier?** Repeat your normal-range calibration after warm-up.
 > Older normal-range offsets and two-point fits are ignored.
 > See the [upgrade checklist](docs/README.md#upgrading-from-161).
 

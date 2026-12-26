@@ -1,11 +1,11 @@
-# T2S+ Thermal Camera 1.6.2 dla macOS
+# T2S+ Thermal Camera 1.6.3 dla macOS
 
 [Dokumentacja angielska](README.md) · [Pobierz aplikację](https://github.com/dzaczek/t2s-thermal-macos/releases/latest) · [Instrukcja pomiarów](kalibracja-v2.md) · [Karta do druku](testy-t2s.pdf)
 
 ## Pierwsze uruchomienie
 
 1. Potrzebujesz macOS 14 lub nowszego oraz kamery Xinfrared / Xtherm
-   T2S+ V2. Ten sam obraz DMG działa na Macach z procesorami Intel i
+   T2S+ (`1514:0001`) lub T2S+_R (`04b4:0100`). Ten sam obraz DMG działa na Macach z procesorami Intel i
    Apple Silicon. Wszystkie trzy modele AI są w aplikacji. Do uruchomienia
    nie potrzebujesz Pythona, Xcode ani Homebrew.
 2. Z wydania pobierz obraz DMG i `SHA256SUMS.txt` do wspólnego folderu.
