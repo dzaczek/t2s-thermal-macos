@@ -18,7 +18,7 @@ final class Camera implements USBMonitor.OnDeviceConnectListener {
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private UVCCamera camera;
   private ImageReader sink;
-  private volatile boolean closed;
+  private volatile boolean streaming, closed;
 
   static UsbDevice find(Context c) {
     for (UsbDevice d : c.getSystemService(UsbManager.class).getDeviceList().values()) {
@@ -77,7 +77,7 @@ final class Camera implements USBMonitor.OnDeviceConnectListener {
             camera.setPreviewDisplay(sink.getSurface());
             camera.setFrameCallback(
                 buffer -> {
-                  if (closed || buffer.remaining() != Thermal.BYTES) return;
+                  if (!streaming || closed || buffer.remaining() != Thermal.BYTES) return;
                   byte[] bytes = new byte[Thermal.BYTES];
                   buffer.get(bytes);
                   frames.accept(bytes);
@@ -88,8 +88,24 @@ final class Camera implements USBMonitor.OnDeviceConnectListener {
             send(0x8020);
             Thread.sleep(200);
             send(0x8004);
+            streaming = true;
           } catch (Exception e) {
             error.accept("UVC • " + e.getMessage());
+          }
+        });
+  }
+
+  synchronized void shutter(Nuc cycle) {
+    if (closed) return;
+    worker.execute(
+        () -> {
+          try {
+            for (int i = 0; i < 40 && !closed && cycle.hold(); i++) {
+              send(0x8000);
+              Thread.sleep(250);
+            }
+          } catch (Exception e) {
+            if (!closed) error.accept("Błąd migawki NUC");
           }
         });
   }

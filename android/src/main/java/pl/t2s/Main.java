@@ -30,6 +30,33 @@ public class Main extends Activity {
   volatile Camera camera;
   boolean paused = false, demo = true, raw = false;
   volatile Double reference;
+  volatile Nuc cycle;
+  TextView nucButton;
+
+  void beginNuc() {
+    if (camera == null) return;
+    stopMovie();
+    reference = null;
+    paused = false;
+    freeze.setText("Pauza");
+    history.clear();
+    graph.invalidate();
+    scope.frame = null;
+    scope.invalidate();
+    scope.locked = false;
+    reading.setText("—");
+    minLabel.setText("—");
+    maxLabel.setText("—");
+    limits.setText("");
+    nucButton.setVisibility(View.VISIBLE);
+    nucButton.setEnabled(false);
+    nucButton.setTextColor(ORANGE);
+    nucButton.setText("NUC w toku • trzymaj kamerę nieruchomo");
+    status.setText("USB   /   Skieruj na scenę z kontrastem cieplnym");
+    last = SystemClock.elapsedRealtime() + 12000;
+    cycle = new Nuc();
+  }
+
   volatile double emissivity = .95;
   double alarm = 65;
   long last, plot;
@@ -107,6 +134,8 @@ public class Main extends Activity {
     source = button(r, "USB-C", this::connect);
     accent(source);
     status = label(row(root), "DEMO    /    Symulacja elektroniki", 13, MUTED);
+    nucButton = button(row(root), "NUC", this::beginNuc);
+    nucButton.setVisibility(View.GONE);
     scope = new Scope(this);
     scope.change = this::refresh;
     scope.palette(palette);
@@ -342,12 +371,15 @@ public class Main extends Activity {
                   });
             else
               number(
-                  "Wypełnij cały kadr jednolitą powierzchnią o znanej temperaturze (°C)",
+                  "Po rozgrzaniu skieruj środek kadru na jednolitą powierzchnię. Podaj temperaturę"
+                      + " (°C)",
                   22,
                   -20,
                   120,
                   v -> {
-                    if (camera != null) reference = v;
+                    if (camera != null && nucButton.isEnabled() && cycle.flat != null)
+                      reference = v;
+                    else toast("Najpierw wykonaj NUC");
                   });
           }
         });
@@ -411,6 +443,7 @@ public class Main extends Activity {
 
   void reset(boolean simulation, String message) {
     stopMovie();
+    nucButton.setVisibility(View.GONE);
     Camera old = camera;
     camera = null;
     if (old != null) old.close();
@@ -456,26 +489,56 @@ public class Main extends Activity {
 
       void accept(byte[] bytes) {
         if (active != camera) return;
+        Nuc n = cycle;
+        decoder.nuc = n;
         Double ref = reference;
-        float[] f = decoder.decode(bytes, emissivity, ref);
-        if (f == null) return;
+        float[] f =
+            decoder.decode(
+                bytes, emissivity, ref, SystemClock.elapsedRealtime(), () -> active.shutter(n));
+        if (f == null) {
+          if (n.running)
+            ui.post(
+                () -> {
+                  if (camera == active && cycle == n) last = SystemClock.elapsedRealtime();
+                });
+          return;
+        }
+        boolean counts = n.flat == null || !decoder.calibrated, rejected = decoder.rejected;
+        int level = n.level;
+        String note =
+            n.flat == null
+                ? "NUC nieudany • dotknij, by ponowić"
+                : String.format(
+                    Locale.getDefault(),
+                    "Sensor %+.1f °C   •   %s",
+                    n.drift,
+                    level == 2
+                        ? "Wykonaj NUC teraz"
+                        : level == 1 ? "Zalecany NUC" : "NUC OK · powtórz");
         ui.post(
             () -> {
-              if (active != camera) return;
+              if (active != camera || cycle != n) return;
               last = SystemClock.elapsedRealtime();
+              nucButton.setEnabled(true);
+              nucButton.setText(note);
+              nucButton.setTextColor(
+                  n.flat == null || level == 2 ? 0xffff6554 : level == 1 ? ORANGE : 0xff76dbbb);
               if (ref != null) {
                 paused = false;
                 freeze.setText("Pauza");
                 stopMovie();
                 reference = null;
-                raw = false;
                 scope.locked = false;
                 history.clear();
+                if (rejected) toast("Kalibracja odrzucona. Sprawdź wzorzec i powtórz NUC.");
               }
+              raw = counts;
               if (!paused) {
                 status.setText(
                     raw
-                        ? "USB    /    RAW • skalibruj w Opcjach"
+                        ? (n.flat == null
+                            ? "RAW • skieruj na scenę z kontrastem cieplnym"
+                            : "RAW po NUC • skalibruj w Opcjach")
                         : "USB    /    °C szacunkowe • ε " + emissivity);
                 scope.update(f);
                 capture();
@@ -486,6 +549,7 @@ public class Main extends Activity {
     Session s = new Session();
     camera = s.active = new Camera(this, device, s::accept, s::fail);
     last = SystemClock.elapsedRealtime() + 12000;
+    beginNuc();
     camera.start();
   }
 

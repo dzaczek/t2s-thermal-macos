@@ -29,6 +29,8 @@ A native macOS app for Xinfrared / Xtherm T2S+ thermal cameras.
 
 ## Android alpha
 
+**Hardware untested** · [Download the Android alpha](https://github.com/dzaczek/t2s-thermal-macos/releases/tag/android-v0.1.0-alpha01)
+
 [Android 10+ alpha and build instructions (Polish)](android/README.md) · Includes a simulated scene and experimental USB support. Camera capture and temperature accuracy still need hardware validation.
 
 ## Features
