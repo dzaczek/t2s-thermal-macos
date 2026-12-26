@@ -165,6 +165,9 @@ See [building and releasing](docs/building.md) for signing and notarisation.
 
 ## Credits and licence
 
+[Vitalii Tkachenko (@vitalaw)](https://github.com/vitalaw) contributed
+[T2S+_R support, Hi Preview and high-range noise reduction](https://github.com/vitalaw/t2s-thermal-macos/pull/1).
+
 The temperature model is a port of
 [IR-Py-Thermal](https://github.com/diminDDL/IR-Py-Thermal) by diminDDL, who
 reverse-engineered it for this camera family. Without that work this project

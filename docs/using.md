@@ -651,6 +651,12 @@ of the measurement error.
 In the high range, if frames arrive but the app cannot confirm NUC or decode
 temperatures, **Hi Preview** shows the live sensor image without a temperature
 scale. Press **⌘R** to retry NUC with a scene that has thermal contrast.
+Photos, video, time-lapse, virtual output, RGB overlays and upscaling
+remain available while a preview image is visible. Preview photos have no
+temperature CSV. Active CSV logs skip unavailable readings and resume
+automatically. Temperature alarms and analysis require valid measurements.
+If NUC failed, repeat it before collecting calibration references.
+
 **Reduce noise** starts enabled in Hi and averages small changes across frames.
 Hi Preview also limits the influence of isolated hot or cold pixels on the
 colour range. These display changes leave temperature samples untouched.
@@ -718,3 +724,12 @@ Auto range spreads small differences across the whole palette. Set a fixed
 colour scale, repeat NUC with some contrast in view, then compare the same
 area over time. Use **Reduce Noise** for the view. Check readings with the
 temperature log. The Python prototype has [its own controls](python-prototype.md).
+
+## Switching cameras
+
+Connect one camera of each model at most. When both are present the app
+prefers the original T2S+. Calibration is stored separately for each model,
+reported USB serial number and range. Cameras of the same model with missing
+or identical serial numbers share settings. Check against reference targets
+when changing units. The first original T2S+ selected after upgrade inherits
+the previous calibration. Connect your previously calibrated unit first.
